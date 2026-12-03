@@ -12,12 +12,22 @@ import { activeProductFields, fields, querySchema, ensureProductFields, augment,
 import { writeCSV } from '../utils/csv.js';
 import { catalogue,catalogueItem } from '../services/catalogue-view.js';
 
-export const searchCatalogue=async (req,res)=>res.json(await catalogue(v.validate(querySchema,req.query),req.experience,req.app.get('zone')));
+export const searchCatalogue=async (req,res)=>{
+  const controller=new AbortController();
+  const closed=()=>controller.abort();
+  res.once('close',closed);
+  try {
+    const result=await catalogue(v.validate(querySchema,req.query),req.experience,req.app.get('zone'),controller.signal);
+    if(!controller.signal.aborted)res.json(result);
+  } catch(error) {
+    if(!controller.signal.aborted)throw error;
+  } finally {res.removeListener('close',closed);}
+};
 export const getCatalogueProduct=async (req,res)=>res.json(await catalogueItem(v.validate(v.id,req.params.id),req.experience,req.app.get('zone')));
 
 export const listProducts = async (req, res) => {
   const data = v.validate(querySchema, req.query);
-  const filter = data.q ? { $or: ['sku','scanCodes','name','nameHi'].map(field => ({ [field]: { $regex: escapeRegex(data.q), $options: 'i' } })) } : {};
+  const filter = data.q ? { $or: ['sku','scanCodes','name','nameHi','brand','tags','searchKeywords'].map(field => ({ [field]: { $regex: escapeRegex(data.q), $options: 'i' } })) } : {};
   if (data.category) filter.category = data.category;
   if (data.photos==='only') filter.images={$regex:/^[/]uploads[/].+[.](?:jpg|jpeg|png|webp)$/i};
   if (req.query.status === 'active') filter.status = 'active';
@@ -64,7 +74,7 @@ export const importProducts = async (req,res) => {
       for (const key of Object.keys(row)) {
         if (row[key] === '') delete row[key];
         else if (['purchasePrice','price','mrp','discount','tax','threshold'].includes(key)) row[key] = Number(row[key]);
-        else if (['images','variants','spinImages'].includes(key)) row[key] = JSON.parse(row[key]);
+        else if (['images','variants','spinImages','tags','searchKeywords'].includes(key)) row[key] = JSON.parse(row[key]);
         else if (['featured','modelIllustrative'].includes(key) && ['true','false'].includes(row[key])) row[key] = row[key] === 'true';
       }
       return v.validate(v.product, row);

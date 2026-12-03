@@ -3,6 +3,7 @@ import { beginSession,endSession,hashPassword,verifyLogin } from '../auth.js';
 import { audit,transaction } from '../db.js';
 import { getExperience } from './experience.js';
 import { requireThat } from '../domain.js';
+import { contactValues, ensureUniqueContact } from './customer-records.js';
 
 export async function signIn(data, context) {
   const user = await verifyLogin(data);
@@ -18,7 +19,9 @@ export async function registerCustomer({ password,name,email,phone }, context) {
   const passwordHash = await hashPassword(password);
   const user = await transaction(async session => {
     const [user] = await User.create([{ name,email,passwordHash,role:'Customer' }],{session});
-    await Customer.create([{ user:user.id,name,email,phone }],{session});
+    const contact=contactValues({name,email,phone});
+    await ensureUniqueContact(contact,session,null,'Unable to register with these contact details.');
+    await Customer.create([{ ...contact,user:user.id,source:'website' }],{session});
     await audit(user.id,'register','user',user.id,{},session);
     return user;
   });

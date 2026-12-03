@@ -6,9 +6,9 @@ import { requireThat, sellableFilter } from '../domain.js';
 import * as v from '../validation.js';
 import { addStock } from './stock-movements.js';
 
-export const activeProductFields = 'sku barcode scanCodes name nameHi category subcategory brand description images modelPath modelSource modelIllustrative spinImages unit price mrp discount pricingMode offerTitle offerStart offerEnd tax variants status featured sold createdAt';
+export const activeProductFields = 'sku barcode scanCodes name nameHi category subcategory brand description tags searchKeywords images modelPath modelSource modelIllustrative spinImages unit price mrp discount pricingMode offerTitle offerStart offerEnd tax variants status featured sold createdAt';
 
-export const fields = ['sku','barcode','name','nameHi','category','subcategory','brand','description','unit','purchasePrice','price','mrp','discount','pricingMode','offerTitle','offerStart','offerEnd','tax','threshold','supplier','status','featured','images','variants','modelPath','modelIllustrative','spinImages'];
+export const fields = ['sku','barcode','name','nameHi','category','subcategory','brand','description','tags','searchKeywords','unit','purchasePrice','price','mrp','discount','pricingMode','offerTitle','offerStart','offerEnd','tax','threshold','supplier','status','featured','images','variants','modelPath','modelIllustrative','spinImages'];
 
 export const querySchema = z.object({
   photos:z.enum(['only']).optional(),

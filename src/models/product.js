@@ -20,6 +20,8 @@ export const Product = model(
     subcategory: oid("Category"),
     brand: str(),
     description: str(),
+    tags: { type: [String], default: undefined },
+    searchKeywords: { type: [String], default: undefined },
     images: [String],
     modelSource:str({enum:['manual','generated']}),
     modelPath: str(),

@@ -2,6 +2,8 @@ import { Customer, Product, Sale, User } from '../models.js';
 import { audit, transaction } from '../db.js';
 import { requireThat } from '../domain.js';
 import { validateUnit } from '../inventory.js';
+import { contactValues, ensureUniqueContact } from './customer-records.js';
+import { internationalMobile } from '../../Shared/whatsapp.mjs';
 
 export function readProfile(row) {
   const shoppingItems = row.shoppingItems?.length ? row.shoppingItems : row.shoppingList.map(product => ({ product,variant:'',quantity:1000 }));
@@ -35,10 +37,14 @@ export async function readCustomerAccount(row) {
 }
 export async function updateCustomerAccount(actor,data) {
   await transaction(async session => {
-    const row = await Customer.findOne({user:actor}).session(session);
+    const row = await Customer.findOne({user:actor}).select('+phoneKey').session(session);
     requireThat(row,404,'Customer profile was not found.');
     await User.updateOne({_id:actor,role:'Customer'},{$set:{name:data.name}},{session});
-    row.set(data);
+    const contact=contactValues(data);
+    if(data.phone===(row.phone||'')){delete contact.phone;delete contact.phoneKey;}
+    else requireThat(!data.phone||internationalMobile(data.phone),422,'Enter a valid mobile number.');
+    await ensureUniqueContact(contact,session,row.id);
+    row.set(contact);
     await row.save({session});
     await audit(actor,'profile-edit','user',actor,{},session);
   });

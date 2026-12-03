@@ -1,13 +1,15 @@
 import { browsing,customerExperience } from '../middlewares/experience.js';
 import { Router } from 'express';
 import { allow, STAFF, STOCK } from '../auth.js';
+import { limit } from '../middlewares/http.js';
 import { listCatalogueCategories, listCategories, createCategory, updateCategory, archiveCategory } from '../controllers/categories.js';
 import { searchCatalogue, getCatalogueProduct, listProducts, getProduct, scanProduct, exportProducts, importProducts, bulkProducts, createProduct, updateProduct, archiveProduct } from '../controllers/products.js';
 
 export const catalog = Router();
 
 catalog.get('/catalog/categories', customerExperience,browsing,listCatalogueCategories);
-catalog.get('/catalog/products', customerExperience,browsing,searchCatalogue);
+const catalogueSearchLimit=limit(60000,120,'Too many searches. Try again shortly.',{skip:req=>!req.query.q});
+catalog.get('/catalog/products', catalogueSearchLimit,customerExperience,browsing,searchCatalogue);
 catalog.get('/catalog/products/:id', customerExperience,browsing,getCatalogueProduct);
 catalog.get('/admin/categories', allow(...STAFF), listCategories);
 catalog.post('/admin/categories', allow(...STOCK), createCategory);

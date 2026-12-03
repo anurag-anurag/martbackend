@@ -25,9 +25,14 @@ export async function checkout(data, user, zone, whatsappReady=false) {
       const current=quoteSignature(await quoteItems(request.items.map(item=>item.toObject()),settings.taxEnabled,{session,zone}));
       requireThat((data.quote??request.pricingFingerprint)===current,409,'Request prices changed. Review the current quote before completing the sale.');
     }
-    const customer = data.customer || request?.customer;
-    const account=customer?await Customer.findById(customer).select('name phone').session(session).lean():null;
-    requireThat(!customer||account,422,'Customer not found.');
+    requireThat(!request?.customer||!data.customer||String(request.customer)===data.customer,409,'This request belongs to a different customer.');
+    const customer = request?.customer || data.customer;
+    const account=customer?await Customer.findOneAndUpdate(
+      {_id:customer,...(!request?.customer&&{status:{$ne:'archived'}})},
+      {$inc:{__v:1}},
+      {session,timestamps:false},
+    ).select('name phone').lean():null;
+    requireThat(!customer||account,422,'Customer is unavailable or archived.');
     const buyer={name:data.buyer?.name||account?.name||request?.contact?.name||(request?'Guest Customer':'Walk-in Customer'),
       mobile:internationalMobile(data.buyer?.mobile||request?.contact?.mobile||account?.phone)};
     const billing=whatsappSettings(settings);
@@ -51,9 +56,8 @@ export async function checkout(data, user, zone, whatsappReady=false) {
     const invoice = { name: settings.name, address: settings.address, phone: settings.phone, taxId: settings.taxId, currency: settings.currency,
       taxEnabled: settings.taxEnabled, footer: settings.invoiceFooter, locale: settings.customerExperience?.language||settings.locale };
     const whatsapp=initialDelivery(data,buyer,billing,invoice.locale,user,total,whatsappReady);
-    const [document] = await Sale.create([{ number, key: data.key, fingerprint: signature, actor: user, customer,buyer,whatsapp,request: request?._id,
+    const [document] = await Sale.create([{ number, key: data.key, fingerprint: signature, actor: user, customer,buyer,whatsapp,request: request?._id,requestCode:request?.code,
       items, ...totals, total, invoice }], { session });
-    if (customer && data.payments.some(payment => payment.method === 'credit')) await Customer.updateOne({ _id: customer }, { $inc: { __v: 1 } }, { session });
     await Payment.insertMany(data.payments.map(payment => ({ ...payment, type: 'sale', sale: document.id, actor: user, customer })), { session });
     if (request) {
       request.sale = document.id;

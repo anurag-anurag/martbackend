@@ -24,6 +24,7 @@ export const category = z.object({
 export const product = z.object({
   sku: required(60).toUpperCase(), barcode: string(60).optional(), name: required(), nameHi: string().optional(),
   category: id, subcategory: id.nullable().optional(), brand: string().optional(), description: string(5000).optional(),
+  tags: z.array(required(50)).max(16).optional(), searchKeywords: z.array(required(65)).max(16).optional(),
   images: z.array(image).max(10).optional(), spinImages:z.array(image).max(36).optional(),
   modelPath:z.string().max(250).regex(/^\/((media\/models)|uploads)\/[A-Za-z0-9._-]+\.(glb|gltf)$/).or(z.literal('')).optional(), modelIllustrative:z.boolean().optional(), unit: z.enum(UNITS), purchasePrice: money.optional(),
   pricingMode:z.literal('selling').optional(),offerTitle:string(80).optional(),offerStart:z.iso.date().or(z.literal('')).optional(),offerEnd:z.iso.date().or(z.literal('')).optional(),

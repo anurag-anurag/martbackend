@@ -592,3 +592,139 @@ test('accounts, catalogue, stock, billing, receipts and reports share a real Mon
   });
 
 });
+
+test('customer records survive edits, archive, returns and restore with private manager fields', {timeout:60000}, async()=>{
+  const staff=async(client,body)=>client.post('/api/v1/auth/login').send({...body,portal:'staff'}).expect(200);
+  await staff(ownerClient,credentials);
+  await staff(cashierClient,cashier);
+  await guestClient.post('/api/v1/auth/login').send({email:guest.email,password:guest.password,portal:'kiosk'}).expect(200);
+  const existing=(await ownerClient.get('/api/v1/admin/customers').query({q:guest.email}).expect(200)).body.items[0];
+  assert.equal(existing.source,'website');
+  assert.equal(existing.registered,true);
+
+  const payload={name:'Counter Customer',phone:'09800330000',email:'counter-test@integration.test',address:'24 Market Street',notes:'Private staff note'};
+  const created=await ownerClient.post('/api/v1/admin/customers').send(payload).expect(201);
+  const id=created.body._id;
+  const person='/api/v1/admin/customers/'+id;
+  assert.equal(created.body.phone,'+919800330000');
+  assert.equal(created.body.source,'in-store');
+  assert.equal(created.body.registered,false);
+  assert.equal((await Customer.findById(id).select('+notes')).notes,payload.notes);
+  await ownerClient.post('/api/v1/admin/customers').send({...payload,phone:'+91 98003-30000',email:'alternate@integration.test'}).expect(409);
+  await ownerClient.post('/api/v1/admin/customers').send({...payload,phone:'9800330002',source:'website'}).expect(400);
+  assert.equal((await ownerClient.get('/api/v1/admin/customers').query({q:'9800330000',limit:1}).expect(200)).body.items[0]._id,id);
+
+  const race=await Promise.all(['+(91) 98003 30008','09800330008'].map(phone=>
+    ownerClient.post('/api/v1/admin/customers').send({name:'Concurrent Counter Customer',phone})));
+  assert.deepEqual(race.map(result=>result.status).sort(),[201,409]);
+  const legacy=await Customer.collection.insertOne({name:'Legacy Customer',phone:'09800330009',createdAt:new Date()});
+  assert.equal((await ownerClient.get('/api/v1/admin/customers/'+legacy.insertedId).expect(200)).body.source,'legacy');
+  await ownerClient.post('/api/v1/admin/customers').send({name:'Duplicate legacy phone',phone:'+91 98003 30009'}).expect(409);
+
+  await ownerClient.patch(person).send({name:'Updated Counter Customer',address:'52 Market Street',notes:'Updated internal note'}).expect(200);
+  const updated=(await ownerClient.get(person).expect(200)).body;
+  assert.equal(updated.name,'Updated Counter Customer');
+  assert.equal(updated.address,'52 Market Street');
+  assert.equal(updated.notes,'Updated internal note');
+  assert.ok(!('phoneKey' in updated)&&!('emailKey' in updated));
+  assert.ok(!('notes' in (await cashierClient.get(person).expect(200)).body));
+  assert.ok(!('notes' in (await ownerClient.get('/api/v1/admin/customers').query({q:payload.email}).expect(200)).body.items[0]));
+  await cashierClient.patch(person).send({notes:'Forbidden'}).expect(403);
+  await cashierClient.patch(person+'/status').send({status:'archived'}).expect(403);
+  await guestClient.get(person).expect(401);
+  const own='/api/v1/admin/customers/'+existing._id;
+  await ownerClient.patch(own).send({notes:'Manager-only registered note'}).expect(200);
+  await ownerClient.patch(own+'/status').send({status:'archived'}).expect(200);
+  const account=(await guestClient.get('/api/v1/customer/account').expect(200)).body;
+  assert.equal(account.name,guest.name);
+  assert.ok(!('notes' in account)&&!JSON.stringify(account).includes('Manager-only'));
+  await ownerClient.patch(own+'/status').send({status:'active'}).expect(200);
+
+  const fixture=(await ownerClient.post('/api/v1/admin/categories').send({name:'Customer Ledger Demo',slug:'ledger-demo'}).expect(201)).body;
+  const item=(await ownerClient.post('/api/v1/admin/products').send({
+    name:'Ledger Demo Stock',sku:'LEDGER-DEMO',category:fixture._id,unit:'piece',price:8500,purchasePrice:2000,opening:{quantity:4000},
+  }).expect(201)).body;
+  const checkout={key:randomUUID(),customer:id,items:[{product:item._id,quantity:1000}],payments:[{method:'cash',amount:8500}]};
+  const sale=(await ownerClient.post('/api/v1/admin/sales').send(checkout).expect(201)).body;
+  await ownerClient.post('/api/v1/admin/sales').send(checkout).expect(200);
+  assert.equal((await Product.findById(item._id)).quantity,3000);
+  await ownerClient.patch(person+'/status').send({status:'archived'}).expect(200);
+  assert.ok(!(await ownerClient.get('/api/v1/admin/customers').expect(200)).body.some(row=>row._id===id));
+  const archived=(await ownerClient.get('/api/v1/admin/customers').query({status:'archived',q:'Updated Counter'}).expect(200)).body.items[0];
+  assert.equal(archived._id,id);
+  assert.equal(archived.purchaseCount,1);
+  await ownerClient.post('/api/v1/admin/sales').send({...checkout,key:randomUUID()}).expect(422);
+  assert.equal((await Product.findById(item._id)).quantity,3000);
+  const ledger=(await ownerClient.get(person+'/ledger').query({page:1,limit:1}).expect(200)).body;
+  assert.equal(ledger.statistics.purchaseCount,1);
+  assert.equal(ledger.statistics.currencies[0].net,8500);
+  assert.equal(ledger.sales[0].number,sale.number);
+  assert.equal(ledger.sales[0].buyer.name,'Updated Counter Customer');
+  await ownerClient.get('/api/v1/admin/sales/'+sale._id+'/invoice.pdf').expect('Content-Type',/application\/pdf/).expect(200);
+
+  const refund={key:randomUUID(),method:'cash',reason:'Counter refund recorded',items:[{index:0,quantity:1000}]};
+  await ownerClient.post('/api/v1/admin/sales/'+sale._id+'/refunds').send(refund).expect(201);
+  await ownerClient.post('/api/v1/admin/sales/'+sale._id+'/refunds').send(refund).expect(200);
+  assert.equal((await Product.findById(item._id)).quantity,4000);
+  const returned=(await ownerClient.get(person+'/ledger').expect(200)).body.statistics;
+  assert.equal(returned.purchaseCount,1);
+  assert.equal(returned.currencies[0].net,0);
+  assert.equal(returned.currencies[0].refunded,8500);
+  await ownerClient.patch(person+'/status').send({status:'active'}).expect(200);
+  assert.equal((await ownerClient.get(person).expect(200)).body.status,'active');
+  assert.equal(await AuditLog.countDocuments({entity:'customer',target:id,action:{$in:['archive','restore']}}),2);
+
+  const saleStore=await StoreSettings.findOne({key:'store'}).lean();
+  await StoreSettings.updateOne({key:'store'},{$set:{'customerExperience.mode':'shopping','customerExperience.shoppingBag':true,'customerExperience.prices':true}});
+  try {
+    const request=(await guestClient.post('/api/v1/catalog/requests').send({items:[{product:item._id,quantity:1000}]}).expect(201)).body;
+    const stored=await ShoppingRequest.findOne({code:request.code}).lean();
+    assert.equal(String(stored.customer),existing._id);
+    const data={key:randomUUID(),request:String(stored._id),items:[{product:item._id,quantity:1000}],payments:[{method:'cash',amount:8500}]};
+    await ownerClient.post('/api/v1/admin/sales').send({...data,customer:id}).expect(409);
+    const linked=(await ownerClient.post('/api/v1/admin/sales').send(data).expect(201)).body;
+    assert.equal(linked.customer,existing._id);
+    assert.equal(linked.requestCode,request.code);
+    await ownerClient.post('/api/v1/admin/sales').send({...data,key:randomUUID()}).expect(409);
+  } finally {await StoreSettings.updateOne({key:'store'},{$set:{customerExperience:saleStore.customerExperience}});}
+});
+
+test('ranked catalogue reaches old products beyond the former cap and hides inactive branches', {timeout:60000}, async()=>{
+  const original=await StoreSettings.findOne({key:'store'}).lean();
+  await StoreSettings.updateOne({key:'store'},{$set:{'customerExperience.prices':false,'customerExperience.stockDisplay':'show'}});
+  try{
+    const addCategory=(data)=>ownerClient.post('/api/v1/admin/categories').send(data).expect(201).then(response=>response.body);
+    const parent=await addCategory({name:'Pantry Test',slug:'pantry-test'});
+    const child=await addCategory({name:'Natural Sweeteners Test',slug:'natural-sweeteners-test',parent:parent._id});
+    const empty=await addCategory({name:'Empty but visible',slug:'empty-visible'});
+    const hidden=await addCategory({name:'Hidden Parent',slug:'hidden-parent',active:false});
+    const excludedChild=await addCategory({name:'Hidden Child',slug:'hidden-child',parent:hidden._id});
+    const old=await Product.create({sku:'SEARCH-OLD',name:'Pure Cane Sugar',nameHi:'चीनी',brand:'Pantry Gold',
+      tags:['baking staple'],searchKeywords:['grainsweet'],description:'Granulated natural ingredient',category:parent._id,subcategory:child._id,unit:'piece',price:5400,purchasePrice:1200,createdAt:new Date('2020-01-01')});
+    await Product.create({sku:'SEARCH-DISABLED',name:'Pure Cane Sugar',category:hidden._id,subcategory:excludedChild._id,unit:'piece',price:100});
+    await Product.create({sku:'SEARCH-ARCHIVED',name:'Pure Cane Sugar',category:parent._id,unit:'piece',price:100,status:'archived'});
+    await Product.insertMany(Array.from({length:2050},(_,index)=>({
+      sku:'SEARCH-PAGE-'+index,name:'Pantry Jar '+index,category:parent._id,unit:'piece',price:100,
+    })));
+    const publicCategories=(await request.get('/api/v1/catalog/categories').expect(200)).body;
+    assert.ok(publicCategories.some(row=>row._id===empty._id));
+    assert.ok(publicCategories.some(row=>row._id===child._id));
+    assert.ok(!publicCategories.some(row=>row._id===hidden._id||row._id===excludedChild._id));
+    for(const q of ['pure cane','sugr','cheeni','चीनी','Pantry Gold','natural sweeteners test','grainsweet','Granulated natural ingredient','SEARCH-OLD']){
+      const {body}=await request.get('/api/v1/catalog/products').query({category:parent._id,q,limit:8}).expect(200);
+      assert.equal(body.items[0]?._id,old.id,q);
+      assert.ok(!('purchasePrice' in body.items[0])&&!('price' in body.items[0]));
+      assert.ok(body.items.every(row=>row.sku!=='SEARCH-DISABLED'&&row.sku!=='SEARCH-ARCHIVED'));
+    }
+    const paged=await request.get('/api/v1/catalog/products').query({q:'Pantry Jar',category:parent._id,limit:10,page:2}).expect(200);
+    assert.equal(paged.body.total,2050);
+    assert.equal(paged.body.items.length,10);
+    const long=(await request.get('/api/v1/catalog/products').query({q:'x'.repeat(141)}));
+    assert.equal(long.status,400);
+    await ownerClient.put('/api/v1/admin/categories/'+child._id).send({name:'Renamed Pantry Child',slug:'natural-sweeteners-test',parent:parent._id}).expect(200);
+    assert.ok((await request.get('/api/v1/catalog/categories').expect(200)).body.some(row=>row.name==='Renamed Pantry Child'));
+    await ownerClient.delete('/api/v1/admin/categories/'+parent._id).send({}).expect(204);
+    assert.ok(!(await request.get('/api/v1/catalog/categories').expect(200)).body.some(row=>row._id===child._id));
+    assert.equal((await request.get('/api/v1/catalog/products').query({category:parent._id,q:'cheeni'}).expect(200)).body.total,0);
+  } finally {await StoreSettings.updateOne({key:'store'},{$set:{customerExperience:original.customerExperience}});}
+});

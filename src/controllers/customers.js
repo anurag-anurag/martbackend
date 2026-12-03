@@ -1,31 +1,36 @@
 import { z } from 'zod';
-import { Customer, Payment, Sale } from '../models.js';
+import { Customer, Payment } from '../models.js';
 import { audit, transaction } from '../db.js';
 import { requireThat } from '../domain.js';
 import * as v from '../validation.js';
 import { viewSale } from '../services/billing.js';
-import { customerShape, creditBalance } from '../services/customer-records.js';
+import {
+  customerShape, customerPatch, customerListQuery, customerHistoryQuery, creditBalance,
+  customerHistory, listCustomerRecords, readCustomerRecord, saveCustomerRecord, setCustomerArchived,
+} from '../services/customer-records.js';
 
-export const listCustomers = async (_req,res) => res.json(await Customer.find().select('name email phone').sort({ name: 1 }).limit(500));
+export const listCustomers = async (req,res) => {
+  const data=v.validate(customerListQuery,req.query);
+  res.json(await listCustomerRecords(data,Object.keys(req.query).length===0));
+};
 
 export const addCustomer = async (req,res) => {
   const data = v.validate(customerShape,req.body);
-  const [row] = await transaction(async session => {
-    const rows = await Customer.create([data], { session });
-    await audit(req.user.id, 'create', 'customer', rows[0].id, {}, session);
-    return rows;
-  });
-  res.status(201).json(row);
+  res.status(201).json(await saveCustomerRecord(null,data,req.user));
+};
+
+export const getCustomer = async (req,res) => res.json(await readCustomerRecord(v.validate(v.id,req.params.id),req.user.role));
+export const updateCustomer = async (req,res) =>
+  res.json(await saveCustomerRecord(v.validate(v.id,req.params.id),v.validate(customerPatch,req.body),req.user));
+export const changeCustomerStatus = async (req,res) => {
+  const {status}=v.validate(z.object({status:z.enum(['active','archived'])}).strict(),req.body);
+  res.json(await setCustomerArchived(v.validate(v.id,req.params.id),status==='archived',req.user.id));
 };
 
 export const getCustomerLedger = async (req,res) => {
   const customer = v.validate(v.id, req.params.id);
-  requireThat(await Customer.exists({ _id: customer }), 404, 'Customer not found.');
-  const [history, payments] = await Promise.all([
-    Sale.find({ customer }).sort({ createdAt: -1 }).limit(100).lean(),
-    Payment.find({ customer, $or: [{ method: 'credit' }, { type: 'credit-collection' }] }).sort({ createdAt: -1 }).lean(),
-  ]);
-  res.json({ sales: history.map(sale => viewSale(sale, req.user)), payments, balance: creditBalance(payments) });
+  const ledger=await customerHistory(customer,v.validate(customerHistoryQuery,req.query));
+  res.json({...ledger,sales:ledger.sales.map(sale=>viewSale(sale,req.user))});
 };
 
 export const collectCustomerCredit = async (req,res) => {

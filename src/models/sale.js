@@ -58,6 +58,7 @@ export const Sale = model(
     fingerprint: str(req),
     actor: oid("User", req),
     customer: oid("Customer"),
+    requestCode: str(),
     buyer: {type:embedded({name:String,mobile:String}),default:undefined},
     whatsapp: {type:embedded({
       consentAt:Date, consentBy:oid('User'), status:String, attempts:Number, nextAt:Date,
@@ -85,7 +86,7 @@ export const Sale = model(
   },
   [
     [{ createdAt: -1 }],
-    [{ customer: 1, createdAt: -1 }],
+    [{ customer: 1, createdAt: -1, _id: -1 }],
     [{ "refunds.at": 1 }],
     [{ 'whatsapp.status':1,'whatsapp.nextAt':1 }],
     [{ 'whatsapp.leaseUntil':1 },{partialFilterExpression:{'whatsapp.status':'sending'}}],
