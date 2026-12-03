@@ -1,0 +1,34 @@
+import { setServers } from 'node:dns';
+import mongoose from 'mongoose';
+import { allModels, AuditLog, Role, ROLES, StoreSettings } from '../models.js';
+import { STAFF, SALES, STOCK, MANAGEMENT } from '../auth.js';
+
+export async function connect(config) {
+  if (config.MONGODB_URI.startsWith('mongodb+srv:') && config.MONGODB_DNS_SERVERS?.length) {
+    setServers(config.MONGODB_DNS_SERVERS);
+  }
+  await mongoose.connect(config.MONGODB_URI, { serverSelectionTimeoutMS: 7000, autoIndex: true });
+  const topology = await mongoose.connection.db.admin().command({ hello: 1 });
+  if (!topology.setName && topology.msg !== 'isdbgrid') {
+    await mongoose.disconnect();
+    throw new Error('MongoDB needs a replica set or a sharded cluster for retail transactions.');
+  }
+  await Promise.all(allModels.map(model => model.init()));
+  await StoreSettings.updateOne({ key: 'store' }, { $setOnInsert: { key: 'store' } }, { upsert: true });
+  await Promise.all(ROLES.map(name => Role.updateOne({ name }, { $set: { permissions: [
+    ...(STAFF.includes(name) ? ['staff'] : ['kiosk']),
+    ...(SALES.includes(name) ? ['sales'] : []),
+    ...(STOCK.includes(name) ? ['stock'] : []),
+    ...(MANAGEMENT.includes(name) ? ['management'] : []),
+    ...(name === 'Owner' ? ['owner'] : []),
+  ] } }, { upsert: true })));
+}
+export async function databaseReady() {
+  if(mongoose.connection.readyState!==1)return false;
+  try{return (await mongoose.connection.db.command({ping:1},{timeoutMS:1500})).ok===1;}
+  catch{return false;}
+}
+export const transaction = callback => mongoose.connection.transaction(callback);
+export async function audit(actor, action, entity, target, details, session) {
+  await AuditLog.create([{ actor, action, entity, target: String(target || ''), details }], { session });
+}

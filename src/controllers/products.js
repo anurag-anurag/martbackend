@@ -1,0 +1,124 @@
+import { STOCK } from '../auth.js';
+import { reportFailure } from '../utils/operational-log.js';
+import { z } from 'zod';
+import { parse } from 'csv-parse/sync';
+import { Product } from '../models.js';
+import { audit, transaction } from '../db.js';
+import { escapeRegex, requireThat } from '../domain.js';
+import * as v from '../validation.js';
+import { maybeQueueModel } from '../services/generation-queue.js';
+import { notify,stockAlerts } from '../notifications.js';
+import { activeProductFields, fields, querySchema, ensureProductFields, augment, saveProduct } from '../services/products.js';
+import { writeCSV } from '../utils/csv.js';
+import { catalogue,catalogueItem } from '../services/catalogue-view.js';
+
+export const searchCatalogue=async (req,res)=>res.json(await catalogue(v.validate(querySchema,req.query),req.experience,req.app.get('zone')));
+export const getCatalogueProduct=async (req,res)=>res.json(await catalogueItem(v.validate(v.id,req.params.id),req.experience,req.app.get('zone')));
+
+export const listProducts = async (req, res) => {
+  const data = v.validate(querySchema, req.query);
+  const filter = data.q ? { $or: ['sku','scanCodes','name','nameHi'].map(field => ({ [field]: { $regex: escapeRegex(data.q), $options: 'i' } })) } : {};
+  if (data.category) filter.category = data.category;
+  if (data.photos==='only') filter.images={$regex:/^[/]uploads[/].+[.](?:jpg|jpeg|png|webp)$/i};
+  if (req.query.status === 'active') filter.status = 'active';
+  const visible = req.user.role === 'Cashier' ? activeProductFields : undefined;
+  const rows = await Product.find(filter).select(visible).sort({ name: 1, _id: 1 }).skip((data.page - 1) * data.limit).limit(data.limit).lean();
+  res.json({ items: await augment(rows), total: await Product.countDocuments(filter) });
+};
+
+export const getProduct = async (req,res) => {
+  const row = await Product.findById(v.validate(v.id,req.params.id)).select(req.user.role === 'Cashier' ? activeProductFields : undefined).lean();
+  requireThat(row,404,'Product not found.');
+  res.json((await augment([row]))[0]);
+};
+
+export const scanProduct = async (req,res) => {
+  const code = v.validate(v.required(60), req.params.code);
+  const row = await Product.findOne({ status: 'active', $or: [{ scanCodes: code }, { sku: code.toUpperCase() }] }).select(req.user.role === 'Cashier' ? activeProductFields : undefined).lean();
+  requireThat(row, 404, 'Barcode or SKU not found.');
+  res.json({ ...(await augment([row]))[0], scannedVariant: row.variants.find(variant => variant.barcode === code)?.key || '' });
+};
+
+export const exportProducts = async (_req,res) => {
+  const products = await Product.find().limit(10000).lean();
+  writeCSV(res, 'products', fields, products.map(product => fields.map(field => typeof product[field] === 'object' && Array.isArray(product[field]) ? JSON.stringify(product[field]) : product[field])));
+};
+
+export const importProducts = async (req,res) => {
+  const { csv } = v.validate(z.object({ csv: z.string().min(1).max(900000) }), req.body);
+  let rows;
+  try {
+    rows = parse(csv, {
+      bom:true,skip_empty_lines:true,trim:true,max_record_size:18000,
+      columns: names => {
+        requireThat(names.every(name => fields.includes(name)) && new Set(names).size === names.length,400,'CSV headers must be recognized and unique.');
+        return names;
+      },
+    });
+  } catch (error) {
+    requireThat(false, 400, error.message);
+  }
+  requireThat(rows.length > 0 && rows.length <= 500, 400, 'Import between 1 and 500 products.');
+  const products = rows.map((row, i) => {
+    try {
+      for (const key of Object.keys(row)) {
+        if (row[key] === '') delete row[key];
+        else if (['purchasePrice','price','mrp','discount','tax','threshold'].includes(key)) row[key] = Number(row[key]);
+        else if (['images','variants','spinImages'].includes(key)) row[key] = JSON.parse(row[key]);
+        else if (['featured','modelIllustrative'].includes(key) && ['true','false'].includes(row[key])) row[key] = row[key] === 'true';
+      }
+      return v.validate(v.product, row);
+    } catch (error) {
+      requireThat(false, 400, 'CSV row ' + (i + 2) + ' · ' + error.message);
+    }
+  });
+  await transaction(async session => {
+    for (const product of products) {
+      const fields = await ensureProductFields(product, session);
+      await Product.create([fields], { session });
+    }
+    await audit(req.user.id, 'import', 'product', '', { count: products.length }, session);
+  });
+  req.app.get('io')?.of('/showroom').emit('catalogue:changed');
+  res.status(201).json({ imported: products.length });
+};
+
+export const bulkProducts = async (req,res) => {
+  const { ids, status } = v.validate(z.object({ ids: z.array(v.id).min(1).max(100), status: z.enum(['active','archived','draft']) }), req.body);
+  const count = await transaction(async session => {
+    const result = await Product.updateMany({ _id: { $in: ids } }, { status }, { session });
+    await audit(req.user.id, 'bulk-status', 'product', '', { ids, status }, session);
+    return result.modifiedCount;
+  });
+  req.app.get('io')?.of('/showroom').emit('catalogue:changed');
+  res.json({ updated: count });
+};
+
+const newProduct=v.product.safeExtend({opening:z.object({quantity:v.quantity,...v.batchFields}).strict().optional()});
+export const createProduct=async (req,res)=>{
+  const {opening,...data}=v.validate(newProduct,req.body);
+  const created=await saveProduct(data,null,opening,req.user.id);
+  await stockAlerts(req.app.get('io'),[created.id]).catch(reportFailure('product notifications'));
+  await maybeQueueModel(req,created).catch(error=>console.error("Queue product preview:",error.name));
+  res.status(201).json(created);
+};
+export const updateProduct=async (req,res)=>{
+  const product=await saveProduct(v.validate(v.product,req.body),v.validate(v.id,req.params.id),undefined,req.user.id);
+  await stockAlerts(req.app.get('io'),[product.id]).catch(reportFailure('product notifications'));
+  await maybeQueueModel(req,product).catch(error=>console.error("Queue product preview:",error.name));
+  await notify(req.app.get('io'),{key:'product:'+product.id+':'+product.updatedAt.getTime(),kind:'product-updated',title:'Product updated',message:product.name,productId:product.id,roles:STOCK}).catch(reportFailure('product notifications'));
+  res.json(product);
+};
+
+export const archiveProduct = async (req,res) => {
+  const id = v.validate(v.id,req.params.id);
+  await transaction(async session => {
+    const row = await Product.findById(id).session(session);
+    requireThat(row,404,'Product not found.');
+    row.status = 'archived';
+    await row.save({session});
+    await audit(req.user.id,'archive','product',row.id,{},session);
+  });
+  req.app.get('io')?.of('/showroom').emit('catalogue:changed');
+  res.status(204).end();
+};

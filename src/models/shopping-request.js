@@ -1,0 +1,27 @@
+import { oid, str, integer, req, embedded, model } from './schema.js';
+
+export const ShoppingRequest = model(
+  "ShoppingRequest",
+  {
+    code: str({ ...req, unique: true }),
+    customer: oid("Customer"),
+    contact:{name:str(),mobile:str(),kind:str({enum:['guest','registered']})},
+    status: str({ enum: ["open","pending","retrieved","processing","completed","cancelled","expired"], default:"pending" }),
+    items: [
+      embedded({
+        product: oid("Product", req),
+        variant: str(),
+        quantity: integer(req),
+        name: str(),
+        quotedDiscount:integer({default:undefined}),quotedSavings:integer({default:undefined}),quotedMrp:integer({default:undefined}),
+        quotedUnit:integer({default:undefined}),quotedTotal:integer({default:undefined}),
+      }),
+    ],
+    expiresAt:Date,
+    estimatedTotal:integer({default:undefined}),
+    currency:str(),pricingFingerprint:str(),originalTotal:integer({default:undefined}),totalSavings:integer({default:undefined}),
+    assignedTo:oid("User"),retrievedAt:Date,processedAt:Date,completedAt:Date,cancelledAt:Date,
+    sale: oid("Sale"),
+  },
+  [[{ status:1,createdAt:-1 }],[{status:1,expiresAt:1}],[{'contact.mobile':1}]],
+);

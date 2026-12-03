@@ -1,0 +1,96 @@
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import cookieParser from 'cookie-parser';
+import { randomUUID } from 'node:crypto';
+import { Customer, Session, User, StoreSettings } from '../models.js';
+import { experienceOf } from './experience.js';
+import { requireThat } from '../domain.js';
+
+export const MANAGEMENT = ['Owner','Admin'];
+export const STOCK = [...MANAGEMENT,'Inventory Manager'];
+export const SALES = [...MANAGEMENT,'Cashier'];
+export const STAFF = [...STOCK,'Cashier'];
+export const canReport = user => user?.role === 'Owner' || user?.role === 'Admin' && user.permissions?.reports !== false;
+export const canReturn = user => !!user && (MANAGEMENT.includes(user.role) || user.role === 'Cashier' && user.permissions?.returns === true);
+export const permit = check => (req,_res,next) => {
+  requireThat(req.user,401,'Please sign in.');
+  requireThat(check(req.user),403,'Your account has not been assigned this permission.');
+  next();
+};
+export const cookie = 'smartmart_session';
+const cookies={customer:'smartmart_customer_session',staff:'smartmart_staff_session'};
+const lane=user=>user.role==='Customer'?'customer':'staff';
+const cookieOptions = config => ({ sameSite: 'strict', httpOnly: true, secure: config.secure, path: '/' });
+
+export function publicUser(user) {
+  return { _id: user.id, name: user.name, email: user.email, role: user.role, permissions: { reports:canReport(user),returns:canReturn(user) }, notifications: user.notifications };
+}
+export async function beginSession(user, res, config) {
+  const settings = user.role === 'Customer' ? await StoreSettings.findOne({ key: 'store' }).lean() : null;
+  const duration = settings ? experienceOf(settings).inactivityMinutes * 60000 : 8 * 3600000;
+  const sessionId = randomUUID();
+  await Session.create({ user: user.id, sessionId, expiresAt: new Date(Date.now() + duration) });
+  const token = jwt.sign({ sid: sessionId }, config.JWT_SECRET, { subject: user.id, expiresIn: Math.floor(duration / 1000), issuer: 'smartmart360' });
+  res.cookie(cookies[lane(user)], token, { ...cookieOptions(config), maxAge: duration });
+  return publicUser(user);
+}
+export async function readSession(token, config) {
+  if (!token) return null;
+  let claims;
+  try {
+    claims = jwt.verify(token, config.JWT_SECRET, { algorithms: ['HS256'], issuer: 'smartmart360' });
+  } catch {
+    return null;
+  }
+  if(typeof claims?.sub!=='string'||!/^[a-f0-9]{24}$/i.test(claims.sub)||typeof claims.sid!=='string'||!/^[a-f0-9-]{36}$/i.test(claims.sid))return null;
+  const session = await Session.findOne({ user: claims.sub, sessionId: claims.sid, expiresAt: { $gt: new Date() } });
+  if (!session) return null;
+  const user = await User.findOne({ _id: claims.sub, active: true });
+  return user ? { user, session } : null;
+}
+export const socketToken = headers => {
+  const stored=cookieParser.JSONCookies(Object.fromEntries((headers.cookie||'').split(';').map(value=>{
+    const position=value.indexOf('=');
+    return position<0?['','']:[value.slice(0,position).trim(),value.slice(position+1)];
+  })));
+  return stored[cookies.staff] || stored[cookie];
+};
+export const sessionMiddleware = config => async (req, _res, next) => {
+  const path=req.path;
+  const hint=req.body?.portal || req.get('x-store-portal');
+  const forced=path.startsWith('/admin/')?'staff':path.startsWith('/catalog/') || path.startsWith('/customer/') || ['/auth/register','/auth/activity'].includes(path)?'customer':null;
+  const requested=forced || (hint==='staff'?'staff':hint==='kiosk' || hint==='customer'?'customer':null);
+  const names=requested?[cookies[requested],cookie]:[cookies.staff,cookies.customer,cookie];
+  req.authLane=requested;
+  for(const name of names) {
+    if(!req.cookies[name])continue;
+    const result=await readSession(req.cookies[name],config);
+    if(!result || requested && lane(result.user)!==requested)continue;
+    req.user=result.user;req.session=result.session;req.sessionCookie=name;
+    break;
+  }
+  next();
+};
+export const allow = (...roles) => (req, _res, next) => {
+  requireThat(req.user, 401, 'Please sign in.');
+  requireThat(roles.includes(req.user.role), 403, 'Your role cannot perform this action.');
+  next();
+};
+export async function endSession(req,res,config,expected=req.authLane) {
+  if (req.session && (!expected || lane(req.user)===expected)) {
+    await Session.deleteOne({ _id: req.session.id });
+    req.app.get('io')?.in('session:' + req.session.sessionId).disconnectSockets(true);
+  }
+  const name=expected?cookies[expected]:req.user?cookies[lane(req.user)]:null;
+  if(name)res.clearCookie(name,cookieOptions(config));
+  if(req.sessionCookie===cookie && (!expected || lane(req.user)===expected))res.clearCookie(cookie,cookieOptions(config));
+}
+export async function verifyLogin(data) {
+  const user = await User.findOne({ email: data.email }).select('+passwordHash');
+  // A fixed, non-account bcrypt hash keeps the password check comparable for unknown email addresses.
+  const valid = await bcrypt.compare(data.password, user?.passwordHash || '$2b$12$NTmxjtFUCbm1U5UlWni9pOKUaaxVvm4afbUBycJGhDdeSFWlXbS1C');
+  requireThat(user?.active && valid, 401, 'Email or password is incorrect.');
+  return user;
+}
+export const hashPassword = value => bcrypt.hash(value, 12);
+export const customerFor = user => user?.role === 'Customer' ? Customer.findOne({ user: user.id }) : null;

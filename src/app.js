@@ -1,0 +1,87 @@
+import express from 'express';
+import helmet from 'helmet';
+import cors from 'cors';
+import cookieParser from 'cookie-parser';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { databaseReady } from './config/database.js';
+import { sessionMiddleware } from './auth.js';
+import { catalog } from './catalog.js';
+import { inventory } from './inventory.js';
+import { sales } from './sales.js';
+import { reports } from './reports.js';
+import { staffRoutes } from './routes/staff.js';
+import { customerRoutes } from './routes/customer-profile.js';
+import { authRoutes } from './routes/authentication.js';
+import { experienceRoutes } from './routes/experience.js';
+import { settingsRoutes } from './routes/settings.js';
+import { notificationsRoutes } from './routes/notifications.js';
+import { generationRoutes } from './routes/generation.js';
+import { Product } from './models.js';
+import { GenerationJob } from './models/generation-job.js';
+import { createMediaStore,generatedModelKey,isPublicUpload } from './services/media-storage.js';
+import { configuredEngine } from './services/image-to-3d.js';
+import { uploadRoutes } from './routes/uploads.js';
+import { registerWhatsappWebhook,whatsappRoutes } from './routes/whatsapp.js';
+import { csvAndJsonPolicy,handleError,limit,requestLog } from './middlewares/http.js';
+
+const defaultUploadDir = fileURLToPath(new URL('../uploads/', import.meta.url));
+export function createApp(config) {
+  const app = express();
+  const uploadDir = config.UPLOAD_DIR ? path.resolve(config.UPLOAD_DIR) : defaultUploadDir;
+  const media=createMediaStore(uploadDir,config.MEDIA_STORAGE);
+  app.disable('x-powered-by');
+  app.set('trust proxy',config.TRUST_PROXY);
+  app.set('zone',config.STORE_TIMEZONE);
+  app.set('uploads',uploadDir);
+  app.set('media',media);
+  app.set('generation',configuredEngine(config));
+  app.set('whatsappConfig',config);
+  app.use(requestLog(config));
+  app.use(helmet({
+    crossOriginResourcePolicy: { policy: 'same-origin' },
+    strictTransportSecurity: config.production ? undefined : false,
+    contentSecurityPolicy: { directives: {
+      'script-src': ["'self'", "'sha256-PdKdACty43fbyuqg+aYOwov1icA4YL2CBctNVs4VxpA='"],
+      'img-src': ["'self'",'data:','blob:'], 'connect-src': ["'self'", 'blob:', 'data:'], 'style-src': ["'self'","'unsafe-inline'"],
+      'upgrade-insecure-requests': config.production ? [] : null,
+    } },
+  }));
+  app.get('/uploads/:file',async(req,res,next)=>{
+    const file=req.params.file;
+    if(!file.startsWith('generated-')){
+      if(media.kind==='disk')return next();
+      if(!isPublicUpload(file))return res.sendStatus(404);
+      return media.serve(res,file);
+    }
+    if(file.length!==50||!file.endsWith('.glb'))return res.sendStatus(404);
+    const publishedPath='/uploads/'+file;
+    const job=await GenerationJob.findOne({publishedPath,status:'published'}).select('product').lean();
+    if(!job||!await Product.exists({_id:job.product,status:'active',modelPath:publishedPath}))return res.sendStatus(404);
+    await media.serve(res,generatedModelKey(job._id),{revocable:true});
+  });
+  if(media.kind==='disk')app.use('/uploads',express.static(uploadDir,{dotfiles:'deny',maxAge:'7d',index:false,redirect:false}));
+  app.use('/uploads',(_req,res)=>res.sendStatus(404));
+  registerWhatsappWebhook(app);
+  const api = express.Router();
+  api.use(cors({ origin: (origin, callback) => callback(null, !!origin && config.origins.includes(origin)), credentials: true }));
+  api.use(csvAndJsonPolicy(config));
+  api.use(express.json({ limit: '1mb' }), cookieParser());
+  api.use(limit(60000,500,'Too many requests. Try again shortly.'));
+  api.get('/health',(_req,res) => res.json({ status: 'ok' }));
+  api.get('/ready',async(_req,res)=>{
+    const ready=await databaseReady();
+    res.status(ready?200:503).json({status:ready?'ok':'unavailable'});
+  });
+  api.use(sessionMiddleware(config));
+  api.use(authRoutes(config),settingsRoutes,experienceRoutes,notificationsRoutes);
+  api.use(uploadRoutes(media),generationRoutes,whatsappRoutes());
+  api.use('/catalog/requests',limit(60000,25,'Shopping request limit reached. Try again shortly.'));
+  api.use(customerRoutes,staffRoutes,catalog,inventory,sales,reports);
+  api.use((_req,res) => res.status(404).json({ message:'API route not found.' }));
+  app.use('/api/v1',api);
+  app.use('/api',api);
+  app.get('/',(_req,res) => res.json({ service: 'SmartMart 360 API', health: '/api/v1/health' }));
+  app.use(handleError);
+  return app;
+}

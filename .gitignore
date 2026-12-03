@@ -1,0 +1,15 @@
+node_modules/
+.env
+.env.*
+!.env.example
+uploads/
+.dev-mongo/
+.mongodb-binaries/
+.qa/
+coverage/
+dist/
+*.log
+*.pem
+*.key
+*.p12
+__pycache__/

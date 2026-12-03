@@ -1,0 +1,87 @@
+import { divider } from '../../Shared/pricing.mjs';
+import { z } from 'zod';
+import { Category, InventoryBatch, Product, StoreSettings, Supplier } from '../models.js';
+import { audit, transaction } from '../db.js';
+import { requireThat, sellableFilter } from '../domain.js';
+import * as v from '../validation.js';
+import { addStock } from './stock-movements.js';
+
+export const activeProductFields = 'sku barcode scanCodes name nameHi category subcategory brand description images modelPath modelSource modelIllustrative spinImages unit price mrp discount pricingMode offerTitle offerStart offerEnd tax variants status featured sold createdAt';
+
+export const fields = ['sku','barcode','name','nameHi','category','subcategory','brand','description','unit','purchasePrice','price','mrp','discount','pricingMode','offerTitle','offerStart','offerEnd','tax','threshold','supplier','status','featured','images','variants','modelPath','modelIllustrative','spinImages'];
+
+export const querySchema = z.object({
+  photos:z.enum(['only']).optional(),
+  availability:z.enum(['all','in','out']).default('all'),
+  q: v.string(140).default(''), category: v.id.optional(), subcategory: v.id.optional(),
+  min: z.coerce.number().int().min(0).optional(), max: z.coerce.number().int().min(0).optional(),
+  sort: z.enum(['featured','trending','new','price-asc','price-desc','discount-desc','name']).default('featured'),
+  mode: z.enum(['all','offers','featured','new','trending']).default('all'),
+  page: z.coerce.number().int().min(1).max(200).default(1), limit: z.coerce.number().int().min(1).max(100).default(24),
+});
+
+export const sorts = { featured: { featured: -1, createdAt: -1 }, trending: { sold: -1, createdAt: -1 }, new: { createdAt: -1 }, 'price-asc': { price: 1 }, 'price-desc': { price: -1 }, name: { name: 1 } };
+
+export async function ensureProductFields(data, session) {
+  requireThat(await Category.exists({ _id: data.category, parent: null }).session(session), 422, 'Choose a top-level category.');
+  if (data.subcategory) requireThat(await Category.exists({ _id: data.subcategory, parent: data.category }).session(session), 422, 'Subcategory does not belong to this category.');
+  if (data.supplier) requireThat(await Supplier.exists({ _id: data.supplier }).session(session), 422, 'Supplier does not exist.');
+  const clean = { ...data, scanCodes: [data.barcode, ...(data.variants || []).map(variant => variant.barcode)].filter(Boolean) };
+  if(clean.pricingMode==='selling')clean.discount=clean.mrp>clean.price?divider(clean.mrp-clean.price,10000,clean.mrp):0;
+  delete clean.barcode;
+  if (data.barcode) clean.barcode = data.barcode;
+  return clean;
+}
+
+export async function augment(products) {
+  const ids = products.map(product => product._id);
+  const batches = await InventoryBatch.aggregate([
+    { $match: { product: { $in: ids }, quantity: { $gt: 0 }, ...sellableFilter() } },
+    { $group: { _id: { product: '$product', variant: '$variant' }, quantity: { $sum: '$quantity' } } },
+  ]);
+  const map = new Map();
+  for (const batch of batches) {
+    const key = String(batch._id.product);
+    const stock = map.get(key) || Object.create(null);
+    stock[batch._id.variant || 'base'] = batch.quantity;
+    map.set(key, stock);
+  }
+  return products.map(product => {
+    const stock = map.get(String(product._id)) || {};
+    return { ...product, available: Object.values(stock).reduce((total, quantity) => total + quantity, 0), stock };
+  });
+}
+
+export function closeEnough(a, b) {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  if (a.length > b.length) [a, b] = [b, a];
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] === b[i]) continue;
+    if (a.length !== b.length) return a.slice(i) === b.slice(i + 1);
+    return a.slice(i + 1) === b.slice(i + 1) || (a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2));
+  }
+  return true;
+}
+
+export async function saveProduct(data,key,opening,actor) {
+  return transaction(async session => {
+    const row = key ? await Product.findById(key).session(session) : new Product();
+    requireThat(row, 404, 'Product not found.');
+    const clean = await ensureProductFields(data, session);
+    if (!key && data.threshold === undefined) clean.threshold = (await StoreSettings.findOne({ key: 'store' }).session(session)).lowStockDefault;
+    if (key) {
+      const keys = new Set((data.variants || []).map(variant => variant.key));
+      const removed = row.variants.filter(variant => !keys.has(variant.key)).map(variant => variant.key);
+      if (removed.length) requireThat(!await InventoryBatch.exists({ product: row.id, variant: { $in: removed } }).session(session), 409, 'Keep variant keys that have inventory history.');
+      requireThat(!row.quantity || row.unit === clean.unit,409,'Remove stock before changing the unit of measure.');
+      if (row.quantity) delete clean.purchasePrice;
+      if (!clean.barcode) row.barcode = undefined;
+    }
+    if(Object.hasOwn(clean,'modelPath') && clean.modelPath!==row.modelPath)row.modelSource='manual';
+    row.set(clean);
+    await row.save({ session });
+    if (opening) await addStock(row,{ ...opening,variant:'' },{ session,actor:actor,type:'opening',reason:'Initial product stock' });
+    await audit(actor, key ? 'update' : 'create', 'product', row.id, {}, session);
+    return row;
+  });
+}

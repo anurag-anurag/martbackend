@@ -1,0 +1,85 @@
+import { z } from 'zod';
+import { PAYMENT_METHODS, ROLES, UNITS } from '../models.js';
+import { HttpError } from '../domain.js';
+
+export const id = z.string().regex(/^[a-fA-F0-9]{24}$/);
+export const string = (max = 180) => z.string().trim().max(max);
+export const required = (max = 180) => string(max).min(1);
+export const money = z.number().int().min(0).max(100_000_000_00);
+export const quantity = z.number().int().min(1).max(100_000_000);
+export const rate = z.number().int().min(0).max(10000);
+export const isoDate = z.iso.date().transform(date => new Date(date + 'T00:00:00.000Z'));
+const expiry = z.iso.date().transform(date => new Date(date + 'T18:30:00.000Z'));
+export const image = z.string().max(250).regex(/^\/(?:media|uploads)\/[a-zA-Z0-9._-]+$/);
+export const email = z.email().trim().toLowerCase().max(254);
+export const password = z.string().min(12).max(72).refine(v => Buffer.byteLength(v, 'utf8') <= 72, 'Password must be at most 72 bytes');
+export const account = z.object({ name: required(), email, password, phone: string(30).optional() }).strict();
+export const staff = account.omit({ phone: true }).extend({ role: z.enum(ROLES.filter(role => role !== 'Customer')) });
+export const login = z.object({ email, password: z.string().min(1).max(72).refine(v => Buffer.byteLength(v, 'utf8') <= 72) }).strict();
+export const category = z.object({
+  name: required(), nameHi: string().optional(), slug: required(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+  description: string(2000).optional(), icon: z.enum(['jewellery','plastic','grocery','kitchen','cleaning','personal','daily','misc']).optional(),
+  image: image.or(z.literal('')).optional(), parent: id.nullable().optional(), sort: z.number().int().min(0).max(10000).optional(), active: z.boolean().optional(),
+}).strict();
+export const product = z.object({
+  sku: required(60).toUpperCase(), barcode: string(60).optional(), name: required(), nameHi: string().optional(),
+  category: id, subcategory: id.nullable().optional(), brand: string().optional(), description: string(5000).optional(),
+  images: z.array(image).max(10).optional(), spinImages:z.array(image).max(36).optional(),
+  modelPath:z.string().max(250).regex(/^\/((media\/models)|uploads)\/[A-Za-z0-9._-]+\.(glb|gltf)$/).or(z.literal('')).optional(), modelIllustrative:z.boolean().optional(), unit: z.enum(UNITS), purchasePrice: money.optional(),
+  pricingMode:z.literal('selling').optional(),offerTitle:string(80).optional(),offerStart:z.iso.date().or(z.literal('')).optional(),offerEnd:z.iso.date().or(z.literal('')).optional(),
+  price: money, mrp: money.optional(), discount: rate.optional(), tax: rate.optional(),
+  threshold: z.number().int().min(0).max(1_000_000).optional(), supplier: id.nullable().optional(),
+  variants: z.array(z.object({ key: required(36).regex(/^[a-zA-Z0-9_-]+$/).refine(key => key !== 'base','The variant key base is reserved.'), name: required(), barcode: string(60).optional(), price: money.optional() }).strict()).max(30).optional(),
+  status: z.enum(['active','draft','archived']).optional(), featured: z.boolean().optional(),
+}).strict().superRefine((value, ctx) => {
+  if (value.mrp && value.mrp < value.price) ctx.addIssue({ code: 'custom', message: 'MRP cannot be below selling price.', path: ['mrp'] });
+  if((value.offerStart||value.offerEnd||value.offerTitle) && (value.pricingMode!=='selling'||!(value.mrp>value.price)))ctx.addIssue({code:'custom',path:['offerStart'],message:'An offer needs a selling price below MRP.'});
+  if(value.offerStart&&value.offerEnd&&value.offerStart>value.offerEnd)ctx.addIssue({code:'custom',path:['offerEnd'],message:'Offer end must be on or after the start date.'});
+  const variants = value.variants || [];
+  const barcodes = [value.barcode, ...variants.map(v => v.barcode)].filter(Boolean);
+  if (new Set(variants.map(v => v.key)).size !== variants.length) ctx.addIssue({ code: 'custom', path: ['variants'], message: 'Variant keys must be unique.' });
+  if (new Set(barcodes).size !== barcodes.length) ctx.addIssue({ code: 'custom', path: ['variants'], message: 'Barcodes must be unique.' });
+});
+const item = z.object({ product: id, variant: string(36).default(''), quantity });
+export const shopping = z.object({contact:z.object({name:string(120).optional(),mobile:string(40).optional()}).strict().optional(), items: z.array(item.strict()).min(1).max(80) }).strict();
+export const tender = z.object({ method: z.enum(PAYMENT_METHODS), amount: money.positive(), reference: string(150).optional() }).strict();
+export const sale = z.object({
+  key: z.uuid(), customer: id.optional(), request: id.optional(), quote:z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  buyer:z.object({name:string(120).optional(),mobile:string(30).optional()}).strict().optional(),whatsappConsent:z.boolean().optional(),
+  items: z.array(item.extend({ discount: rate.default(0) }).strict()).min(1).max(80), payments: z.array(tender).max(8),
+}).strict();
+export const refund = z.object({
+  key: z.uuid(), reason: required(400), method: z.enum(PAYMENT_METHODS),
+  items: z.array(z.object({ index: z.number().int().min(0).max(79), quantity }).strict()).min(1).max(80),
+}).strict();
+export const batchFields = {
+  batch: string(80).optional(), manufacturedAt: isoDate.optional(), expiresAt: expiry.optional(),
+};
+export const stock = item.extend({
+  type: z.enum(['stock-in','stock-out','adjustment','damage','expiry','supplier-return','opening']),
+  direction: z.enum(['in','out']).default('in'), reason: required(400), unitCost: money.optional(), batchId: id.optional(), ...batchFields,
+}).strict();
+export const supplier = z.object({ name: required(), contact: string().optional(), email: email.or(z.literal('')).optional(),
+  phone: string(45).optional(), address: string(600).optional(), taxId: string(30).optional(), active: z.boolean().optional(),
+}).strict();
+export const purchase = z.object({
+  supplier: id, invoice: string(100).optional(), dueAt: isoDate.optional(),
+  lines: z.array(item.extend({ unitCost: money, ...batchFields }).strict()).min(1).max(80),
+  receive: z.boolean().default(false),
+}).strict();
+export const expense = z.object({
+  description: required(400), category: required(), amount: money.positive(),
+  method: z.enum(['cash','upi','card']), date: isoDate.optional(),
+}).strict();
+export const settings = z.object({
+  name: required(), logo: image.or(z.literal('')), address: string(600), phone: string(45), currency: z.enum(['INR','USD','EUR','GBP']),
+  taxEnabled: z.boolean(), taxId: string(30), invoicePrefix: required(12).regex(/^[A-Za-z0-9-]+$/), invoiceFooter: string(300),
+  locale: z.enum(['en','hi']), theme: z.enum(['system','light','dark']), kioskMinutes: z.number().int().min(1).max(30),
+  lowStockDefault: z.number().int().min(0).max(1_000_000), expiryDays: z.number().int().min(0).max(365), reorderMultiplier: z.number().int().min(1).max(10),
+  alerts: z.object({ stock: z.boolean(), expiry: z.boolean(), supplier: z.boolean(), daily: z.boolean() }).strict(),
+}).partial().strict();
+export function validate(schema, input) {
+  const value = schema.safeParse(input);
+  if (value.success) return value.data;
+  throw new HttpError(400, value.error.issues.map(issue => [issue.path.join('.'), issue.message].filter(Boolean).join(' — ')).join('; '));
+}

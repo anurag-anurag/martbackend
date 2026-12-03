@@ -1,0 +1,45 @@
+import { Customer, Product, Sale, User } from '../models.js';
+import { audit, transaction } from '../db.js';
+import { requireThat } from '../domain.js';
+import { validateUnit } from '../inventory.js';
+
+export function readProfile(row) {
+  const shoppingItems = row.shoppingItems?.length ? row.shoppingItems : row.shoppingList.map(product => ({ product,variant:'',quantity:1000 }));
+  return { favourites:row.favourites,shoppingList:row.shoppingList,recentlyViewed:row.recentlyViewed,shoppingItems };
+}
+export async function writeProfile(row,{ shoppingItems, ...lists }) {
+  const ids = [...new Set([...Object.values(lists).flat(),...(shoppingItems || []).map(item => item.product)])];
+  const products = await Product.find({ _id:{ $in:ids },status:'active' }).select('_id name unit variants').lean();
+  const byId = new Map(products.map(product => [String(product._id),product]));
+  for (const [key,values] of Object.entries(lists)) row[key] = [...new Set(values)].filter(id => byId.has(id));
+  if (shoppingItems) {
+    const unique = new Map();
+    for (const item of shoppingItems) {
+      const product = byId.get(item.product);
+      if (!product) continue;
+      validateUnit(product,item.quantity,item.variant);
+      unique.set(item.product + ':' + item.variant,item);
+    }
+    row.shoppingItems = [...unique.values()];
+    row.shoppingList = [...new Set(row.shoppingItems.map(item => String(item.product)))];
+  } else if (lists.shoppingList) {
+    const active = new Set(row.shoppingList.map(String));
+    row.shoppingItems = row.shoppingItems.filter(item => active.has(String(item.product)));
+  }
+  await row.save();
+  return readProfile(row);
+}
+export async function readCustomerAccount(row) {
+  const sales = await Sale.find({customer:row.id}).select('number createdAt total invoice.currency items.name items.quantity items.unit').sort({createdAt:-1}).limit(30).lean();
+  return { name:row.name,email:row.email,phone:row.phone || '',sales };
+}
+export async function updateCustomerAccount(actor,data) {
+  await transaction(async session => {
+    const row = await Customer.findOne({user:actor}).session(session);
+    requireThat(row,404,'Customer profile was not found.');
+    await User.updateOne({_id:actor,role:'Customer'},{$set:{name:data.name}},{session});
+    row.set(data);
+    await row.save({session});
+    await audit(actor,'profile-edit','user',actor,{},session);
+  });
+}

@@ -1,0 +1,42 @@
+import { z } from 'zod';
+import { customerFor } from '../auth.js';
+import { getExperience } from '../services/experience.js';
+import { requireThat } from '../domain.js';
+import { id, quantity, required, string, validate } from '../validation.js';
+import { readProfile, writeProfile, readCustomerAccount, updateCustomerAccount } from '../services/customer-profile.js';
+
+const profile = z.object({
+  favourites:z.array(id).max(100),shoppingList:z.array(id).max(100).optional(),recentlyViewed:z.array(id).max(30),
+  shoppingItems:z.array(z.object({product:id,variant:string(40).default(''),quantity}).strict()).max(100).optional(),
+}).strict();
+const account = z.object({name:required(),phone:string(30)}).strict();
+async function current(req) {
+  const row = await customerFor(req.user);
+  requireThat(row,404,'Customer profile was not found.');
+  return row;
+}
+function visibleProfile(profile,policy) {
+  return {...profile,...(!policy.favourites&&{favourites:[]}),...(!policy.recentlyViewed&&{recentlyViewed:[]}),...((policy.mode!=='shopping'||!policy.shoppingBag)&&{shoppingList:[],shoppingItems:[]})};
+}
+export async function getProfile(req,res) { res.json(visibleProfile(readProfile(await current(req)),await getExperience())); }
+export async function putProfile(req,res) {
+  const data=validate(profile,req.body);
+  const policy=await getExperience();
+  if(policy.mode!=='shopping') {
+    requireThat(!data.shoppingList?.length && !data.shoppingItems?.length,403,'Shopping lists are disabled in Showroom Mode.');
+    delete data.shoppingList;delete data.shoppingItems;
+  }
+  if(!policy.favourites)delete data.favourites;
+  if(!policy.recentlyViewed)delete data.recentlyViewed;
+  res.json(visibleProfile(await writeProfile(await current(req),data),policy));
+}
+export async function getAccount(req,res) { res.json(await readCustomerAccount(await current(req))); }
+export async function putAccount(req,res) {
+  await updateCustomerAccount(req.user.id,validate(account,req.body));
+  res.status(204).end();
+}
+
+export async function getRequestContact(req,res) {
+  const row=await current(req);
+  res.json({name:row.name,mobile:row.phone||''});
+}
