@@ -25,12 +25,17 @@ try {
     throw new Error(
       "MongoDB access was denied. Verify database permissions for the Render user.",
     );
+  if (error.code === 85 || error.code === 86)
+    throw new Error(
+      `MongoDB index definition conflicts with an existing index (code ${error.code}). Check the model reported above.`,
+    );
   if (error.name === "MongooseServerSelectionError")
     throw new Error(
       "MongoDB is unreachable. Verify cluster status, TLS and the Render outbound IP allowlist.",
     );
+  const code = Number.isSafeInteger(error.code) ? ` (code ${error.code})` : "";
   throw new Error(
-    "MongoDB startup failed. Verify that the database supports transactions and that the app can initialize collections and indexes.",
+    `MongoDB startup failed${code}. Verify that the database supports transactions and that the app can initialize collections and indexes.`,
   );
 }
 const app = createApp(config);

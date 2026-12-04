@@ -13,7 +13,18 @@ export async function connect(config) {
     await mongoose.disconnect();
     throw new Error('MongoDB needs a replica set or a sharded cluster for retail transactions.');
   }
-  await Promise.all(allModels.map(model => model.init()));
+  await Promise.all(allModels.map(async model => {
+    try {
+      await model.init();
+    } catch (error) {
+      console.error(JSON.stringify({
+        operation: 'initialize MongoDB collection and indexes',
+        model: model.modelName,
+        ...(Number.isSafeInteger(error?.code) && { code: error.code }),
+      }));
+      throw error;
+    }
+  }));
   await StoreSettings.updateOne({ key: 'store' }, { $setOnInsert: { key: 'store' } }, { upsert: true });
   await Promise.all(ROLES.map(name => Role.updateOne({ name }, { $set: { permissions: [
     ...(STAFF.includes(name) ? ['staff'] : ['kiosk']),
