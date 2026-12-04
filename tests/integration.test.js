@@ -730,12 +730,13 @@ test('ranked catalogue reaches old products beyond the former cap and hides inac
 });
 
 
-test('name-and-mobile sessions reuse customers and isolate real invoices', {timeout:60000}, async () => {
+test('mobile sign-in requires an existing number and explicit registration isolates invoices', {timeout:60000}, async () => {
   const root='/api/v1';
   const owner=supertest.agent(server), shopper=supertest.agent(server), stranger=supertest.agent(server);
   const guestBrowser=supertest.agent(server);
   const settings=await StoreSettings.findOne({key:'store'}).lean();
   const login=root+'/customer/sign-in';
+  const register=root+'/customer/register';
   await owner.post(root+'/auth/login').send({...credentials,portal:'staff'}).expect(200);
   await StoreSettings.updateOne({key:'store'},{$set:{customerExperience:{...experienceDefaults,mode:'shopping',qrCheckout:true,guestBrowsing:true,guestShopping:true,registration:true},taxEnabled:false}});
   try {
@@ -743,9 +744,17 @@ test('name-and-mobile sessions reuse customers and isolate real invoices', {time
     const signIn=async(browser,number,name)=>(await browser.post(login).send({phone:number,name}).expect(200)).body;
     await shopper.post(login).send({phone:'invalid',name:'New Shopper'}).expect(422);
     await shopper.post(login).send({phone,name:''}).expect(400);
-    const [account,returning]=await Promise.all([
-      signIn(shopper,phone,'New Shopper'),signIn(stranger,'+91 98912 67301','Returning Shopper'),
-    ]);
+    await shopper.post(login).send({phone,name:'New Shopper'}).expect(404).expect(({body,headers})=>{
+      assert.match(body.message,/Customer not found/);
+      assert.equal(headers['set-cookie'],undefined);
+    });
+    assert.equal(await Customer.countDocuments({phone:'+91'+phone}),0);
+    const account=(await shopper.post(register).send({phone,name:'New Shopper'}).expect(201)).body;
+    const returning=await signIn(stranger,'+91 98912 67301','Returning Shopper');
+    await request.post(register).send({phone:'+91 98912 67301',name:'Duplicate Name'}).expect(409);
+    const concurrent=await Promise.all([1,2].map(()=>request.post(register).send({phone:'9891267312',name:'Concurrent Shopper'})));
+    assert.deepEqual(concurrent.map(response=>response.status).sort(),[201,409]);
+    assert.equal(await Customer.countDocuments({phone:'+919891267312'}),1);
     assert.equal(account.shoppingOnly,true);
     assert.equal(account.email,undefined);
     assert.equal(returning._id,account._id);
@@ -766,7 +775,8 @@ test('name-and-mobile sessions reuse customers and isolate real invoices', {time
     assert.deepEqual((await legacyBrowser.get(root+'/customer/account').expect(200)).body,{name:'Different Name',phone:'+91'+oldPhone});
     assert.equal((await Customer.findById(legacy.id)).name,'Legacy Counter Shopper');
     await StoreSettings.updateOne({key:'store'},{$set:{'customerExperience.registration':false}});
-    await request.post(login).send({phone:'9891267311',name:'Registration Closed'}).expect(403);
+    await request.post(register).send({phone:'9891267311',name:'Registration Closed'}).expect(403);
+    await request.post(login).send({phone:'9891267311',name:'Registration Closed'}).expect(404);
     await signIn(legacyBrowser,oldPhone,'Different Name');
     await StoreSettings.updateOne({key:'store'},{$set:{'customerExperience.registration':true}});
 
