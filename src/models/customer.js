@@ -9,6 +9,8 @@ export const Customer = model(
     phone: str(),
     emailKey: str({ select: false, unique: true, sparse: true }),
     phoneKey: str({ select: false, unique: true, sparse: true }),
+    verifiedMobile: str({ select: false, unique: true, sparse: true }),
+    mobileVerifiedAt: Date,
     address: str({ select: false }),
     notes: str({ select: false }),
     source: str({ enum: ["website", "in-store", "guest", "legacy"], default: "legacy" }),

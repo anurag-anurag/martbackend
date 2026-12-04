@@ -1,6 +1,6 @@
 import { indianMobile } from '../../Shared/shopping.mjs';
 import { priceLine,retailDay } from '../../Shared/pricing.mjs';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import QRCode from 'qrcode';
 import { Customer,Product, ShoppingRequest,StoreSettings } from '../models.js';
 import { customerFor } from '../auth.js';
@@ -81,6 +81,7 @@ export async function validateBag(items,user,zone) {
 }
 export async function createShoppingRequest({items,contact},user,zone) {
   const grouped=groupItems(items);
+  const access=randomBytes(32).toString('base64url');
   const row=await transaction(async session=>{
     // Serialize issuance with an Owner mode change on the same settings document.
     const store=await StoreSettings.findOneAndUpdate({key:'store','customerExperience.mode':'shopping'},{$inc:{requestRevision:1}},{new:true,session});
@@ -91,6 +92,7 @@ export async function createShoppingRequest({items,contact},user,zone) {
     const identity=requestContact(contact,customer,policy);
     const quote=await checkedQuote(grouped,store,session,zone);
     const [request]=await ShoppingRequest.create([{code:randomBytes(12).toString('hex').toUpperCase(),status:'pending',customer:customer?._id,contact:identity,
+      accessDigest:requestAccessDigest(access),accessExpiresAt:new Date(Date.now()+24*60*60000),qrIssued:policy.qrCheckout,
       items:quote.map(({product,variant,quantity,name,sellingPrice,total,discount,savings,originalUnit})=>({product,variant,quantity,name,quotedUnit:sellingPrice,quotedTotal:total,quotedDiscount:discount,quotedSavings:savings,quotedMrp:originalUnit})),
       expiresAt:new Date(Date.now()+policy.requestExpirationMinutes*60000),
       estimatedTotal:quote.reduce((sum,item)=>sum+item.total,0),pricingFingerprint:quoteSignature(quote),
@@ -98,9 +100,10 @@ export async function createShoppingRequest({items,contact},user,zone) {
     }],{session});
     return {request,policy};
   });
-  return {ticket:{...publicRequest(row.request,row.policy),qr:row.policy.qrCheckout?await QRCode.toDataURL(row.request.code,{margin:4,width:384,errorCorrectionLevel:'M'}):undefined},
+  return {ticket:{...publicRequest(row.request,row.policy),access,qr:row.policy.qrCheckout?await QRCode.toDataURL(row.request.code,{margin:4,width:384,errorCorrectionLevel:'M'}):undefined},
     staffEstimate:row.request.estimatedTotal,contact:row.request.contact};
 }
+export const requestAccessDigest=value=>createHash('sha256').update(value).digest('hex');
 export function publicRequest(row,policy) {
   return {code:row.code,status:requestedState(row.status),createdAt:row.createdAt,expiresAt:requestDeadline(row),productCount:row.items.length,
     quantity:row.items.reduce((sum,item)=>sum+item.quantity,0),estimatedTotal:policy.prices?row.estimatedTotal:undefined,

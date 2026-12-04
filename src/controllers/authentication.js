@@ -7,7 +7,7 @@ const loginForm = login.extend({portal:z.enum(['staff','kiosk']).optional()});
 export const authHandlers = config => ({
   login:async (req,res) => res.json(await signIn(validate(loginForm,req.body),[req,res,config])),
   register:async (req,res) => res.status(201).json(await registerCustomer(validate(account,req.body),[req,res,config])),
-  session:(req,res) => res.json(req.user ? publicUser(req.user) : null),
+  session:(req,res) => res.json(req.user ? publicUser(req.user,req.session.verifiedMobile) : null),
   activity:async (req,res) => {
     await renewKioskSession(req,res,config);
     res.status(204).end();

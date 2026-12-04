@@ -30,7 +30,7 @@ export const customerHistoryQuery=z.object({
 }).strict();
 export const creditBalance = payments => payments.reduce((sum, payment) => sum + (payment.type === 'sale' ? payment.amount : -payment.amount), 0);
 
-const summary='name email phone source status createdAt updatedAt archivedAt user';
+const summary='name email phone source status createdAt updatedAt archivedAt user mobileVerifiedAt';
 const managers=['Owner','Admin'];
 const duplicateMessage='A customer already uses this mobile number or email. Search for the existing customer.';
 
@@ -63,7 +63,7 @@ export async function ensureUniqueContact({emailKey,phoneKey}, session, except, 
 export function publicCustomer(row, { privateDetails=false } = {}) {
   return {
     _id:row._id,name:row.name,email:row.email||'',phone:row.phone||'',
-    source:row.source||'legacy',status:row.status||'active',registered:!!row.user,
+    source:row.source||'legacy',status:row.status||'active',registered:!!row.user,mobileVerified:!!row.mobileVerifiedAt,
     createdAt:row.createdAt,updatedAt:row.updatedAt,archivedAt:row.archivedAt,
     ...(privateDetails&&{address:row.address||'',notes:row.notes||''}),
   };
@@ -104,9 +104,10 @@ export async function saveCustomerRecord(id, data, actor) {
   try{
     return await transaction(async session=>{
       const values=contactValues(data);
-      const row=id?await Customer.findById(id).select('+address +notes +phoneKey +emailKey').session(session):new Customer({source:'in-store',createdBy:actor.id});
+      const row=id?await Customer.findById(id).select('+address +notes +phoneKey +emailKey +verifiedMobile').session(session):new Customer({source:'in-store',createdBy:actor.id});
       requireThat(row,404,'Customer not found.');
       requireThat(row.status!=='archived',409,'Restore the customer before editing their profile.');
+      requireThat(!row.verifiedMobile||data.phone===undefined||values.phone===row.verifiedMobile,409,'Use verified mobile change to update this number.');
       if(id){
         // Keep unchanged legacy contacts editable even if duplicates already exist.
         if(data.email!==undefined&&(row.email||'').toLowerCase()===(values.email||'')){delete values.email;delete values.emailKey;}

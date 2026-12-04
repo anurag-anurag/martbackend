@@ -72,7 +72,7 @@ async function invoicePdf(sale,payments,zone) {
   const chunks=[];
   const stream=new Writable({write(chunk,_encoding,done){chunks.push(chunk);done();}});
   const completion=finished(stream);
-  writeInvoiceTo(stream,sale,payments,zone);
+  writeInvoiceTo(stream,sale,payments,zone,{customerView:true});
   await completion;
   return Buffer.concat(chunks);
 }

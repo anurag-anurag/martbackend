@@ -22,6 +22,9 @@ export const ShoppingRequest = model(
     currency:str(),pricingFingerprint:str(),originalTotal:integer({default:undefined}),totalSavings:integer({default:undefined}),
     assignedTo:oid("User"),retrievedAt:Date,processedAt:Date,completedAt:Date,cancelledAt:Date,
     sale: oid("Sale"),
+    accessDigest: str({select:false}),
+    accessExpiresAt: Date,
+    qrIssued: Boolean,
   },
   [[{ status:1,createdAt:-1 }],[{status:1,expiresAt:1}],[{'contact.mobile':1}]],
 );

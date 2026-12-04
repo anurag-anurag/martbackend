@@ -22,17 +22,18 @@ const cookies={customer:'smartmart_customer_session',staff:'smartmart_staff_sess
 const lane=user=>user.role==='Customer'?'customer':'staff';
 const cookieOptions = config => ({ sameSite: 'strict', httpOnly: true, secure: config.secure, path: '/' });
 
-export function publicUser(user) {
-  return { _id: user.id, name: user.name, email: user.email, role: user.role, permissions: { reports:canReport(user),returns:canReturn(user) }, notifications: user.notifications };
+export function publicUser(user, verifiedMobile) {
+  return { _id: user.id, name: user.name, email: user.passwordlessOnly ? undefined : user.email, role: user.role,
+    ...(user.role==='Customer'&&{mobileVerified:!!verifiedMobile}), permissions: { reports:canReport(user),returns:canReturn(user) }, notifications: user.notifications };
 }
-export async function beginSession(user, res, config) {
+export async function beginSession(user, res, config, verifiedMobile) {
   const settings = user.role === 'Customer' ? await StoreSettings.findOne({ key: 'store' }).lean() : null;
   const duration = settings ? experienceOf(settings).inactivityMinutes * 60000 : 8 * 3600000;
   const sessionId = randomUUID();
-  await Session.create({ user: user.id, sessionId, expiresAt: new Date(Date.now() + duration) });
+  await Session.create({ user: user.id, sessionId, expiresAt: new Date(Date.now() + duration), verifiedMobile });
   const token = jwt.sign({ sid: sessionId }, config.JWT_SECRET, { subject: user.id, expiresIn: Math.floor(duration / 1000), issuer: 'smartmart360' });
   res.cookie(cookies[lane(user)], token, { ...cookieOptions(config), maxAge: duration });
-  return publicUser(user);
+  return publicUser(user,verifiedMobile);
 }
 export async function readSession(token, config) {
   if (!token) return null;
@@ -89,7 +90,7 @@ export async function verifyLogin(data) {
   const user = await User.findOne({ email: data.email }).select('+passwordHash');
   // A fixed, non-account bcrypt hash keeps the password check comparable for unknown email addresses.
   const valid = await bcrypt.compare(data.password, user?.passwordHash || '$2b$12$NTmxjtFUCbm1U5UlWni9pOKUaaxVvm4afbUBycJGhDdeSFWlXbS1C');
-  requireThat(user?.active && valid, 401, 'Email or password is incorrect.');
+  requireThat(user?.active && user.passwordHash && valid, 401, 'Email or password is incorrect.');
   return user;
 }
 export const hashPassword = value => bcrypt.hash(value, 12);

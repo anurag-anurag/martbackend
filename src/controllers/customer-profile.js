@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { customerFor } from '../auth.js';
 import { getExperience } from '../services/experience.js';
+import { verifiedCustomer } from '../services/customer-verification.js';
 import { requireThat } from '../domain.js';
 import { id, quantity, required, string, validate } from '../validation.js';
 import { readProfile, writeProfile, readCustomerAccount, updateCustomerAccount } from '../services/customer-profile.js';
@@ -9,7 +10,7 @@ const profile = z.object({
   favourites:z.array(id).max(100),shoppingList:z.array(id).max(100).optional(),recentlyViewed:z.array(id).max(30),
   shoppingItems:z.array(z.object({product:id,variant:string(40).default(''),quantity}).strict()).max(100).optional(),
 }).strict();
-const account = z.object({name:required(),phone:string(30)}).strict();
+const account = z.object({name:required(),phone:string(30).optional()}).strict();
 async function current(req) {
   const row = await customerFor(req.user);
   requireThat(row,404,'Customer profile was not found.');
@@ -30,7 +31,7 @@ export async function putProfile(req,res) {
   if(!policy.recentlyViewed)delete data.recentlyViewed;
   res.json(visibleProfile(await writeProfile(await current(req),data),policy));
 }
-export async function getAccount(req,res) { res.json(await readCustomerAccount(await current(req))); }
+export async function getAccount(req,res) { res.json(await readCustomerAccount(await current(req),!!await verifiedCustomer(req))); }
 export async function putAccount(req,res) {
   await updateCustomerAccount(req.user.id,validate(account,req.body));
   res.status(204).end();

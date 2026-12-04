@@ -4,7 +4,8 @@ import { ROLES } from '../constants/retail.js';
 export const User = model("User", {
   name: str(req),
   email: str({ ...req, lowercase: true, unique: true }),
-  passwordHash: str({ ...req, select: false }),
+  passwordHash: str({ required() { return this.role !== 'Customer' || !this.passwordlessOnly; }, select: false }),
+  passwordlessOnly: Boolean,
   role: str({ ...req, enum: ROLES, index: true }),
   active: { type: Boolean, default: true },
   permissions: { reports: Boolean, returns: Boolean },

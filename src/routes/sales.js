@@ -5,6 +5,8 @@ import { createRequest, checkBag, requestStatus,listRequests,retrieve,processReq
 import { createSale, listSales, getSale, downloadInvoice } from '../controllers/sales.js';
 import { customerExperience } from '../middlewares/experience.js';
 import { createRefund } from '../controllers/returns.js';
+import { customerInvoiceDetail, customerInvoicePdf, customerInvoices, requestDocuments, requestInvoice, shoppingSummary } from '../controllers/customer-bills.js';
+import { limit } from '../middlewares/http.js';
 
 export const sales = Router();
 
@@ -15,8 +17,16 @@ sales.patch('/admin/customers/:id', allow(...MANAGEMENT), updateCustomer);
 sales.patch('/admin/customers/:id/status', allow(...MANAGEMENT), changeCustomerStatus);
 sales.get('/admin/customers/:id/ledger', allow(...SALES), getCustomerLedger);
 sales.post('/admin/customers/:id/collect', allow(...SALES), collectCustomerCredit);
-sales.post('/catalog/requests', createRequest);
-sales.get('/catalog/requests/:code',customerExperience,requestStatus);
+const requestLimit=()=>limit(60000,25,'Shopping request limit reached. Try again shortly.');
+sales.post('/catalog/requests',requestLimit(),createRequest);
+sales.get('/catalog/requests/:code',requestLimit(),customerExperience,requestStatus);
+const documents=limit(60000,120,'Too many document requests. Try again shortly.');
+sales.get('/catalog/requests/:code/documents',documents,requestDocuments);
+sales.get('/catalog/requests/:code/summary.pdf',documents,shoppingSummary);
+sales.get('/catalog/requests/:code/invoice.pdf',documents,requestInvoice);
+sales.get('/customer/invoices',allow('Customer'),documents,customerInvoices);
+sales.get('/customer/invoices/:id/invoice.pdf',allow('Customer'),documents,customerInvoicePdf);
+sales.get('/customer/invoices/:id',allow('Customer'),documents,customerInvoiceDetail);
 sales.post('/catalog/bag/validate',checkBag);
 sales.get('/admin/requests/history',allow(...SALES),listRequestHistory);
 sales.get('/admin/requests/item/:id',allow(...SALES),getRequestRecord);

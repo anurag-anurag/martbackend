@@ -1,4 +1,6 @@
 import PDFDocument from "pdfkit";
+import QRCode from "qrcode";
+import { sunDisc,sunHorizon,sunRays } from "../../Shared/surya-brand.mjs";
 
 const amount = (value, currency = "INR") =>
   currency +
@@ -44,14 +46,46 @@ function heading(document, title, description) {
     .text(description)
     .moveDown(1.4);
 }
-export function renderInvoice(res, sale, payments, zone) {
-  res.type('application/pdf').attachment(sale.number + '.pdf');
-  writeInvoiceTo(res,sale,payments,zone);
+function documentBrand(document,name,details) {
+  const x=document.x,y=document.y;
+  document.save().translate(x,y).scale(.57)
+    .lineCap('round').lineWidth(2.8).path(sunDisc).stroke('#302414')
+    .path(sunRays).stroke('#302414').path(sunHorizon).stroke('#302414').restore();
+  document.fillColor('#231e18').font('Helvetica-Bold').fontSize(20)
+    .text(name||'Store',x+52,y+2,{width:document.page.width-x-94});
+  if(details)document.font('Helvetica').fontSize(9).fillColor('#51483d').text(details);
+  document.x=x;
+  document.y=Math.max(document.y,y+42)+14;
 }
-export function writeInvoiceTo(stream,sale,payments,zone) {
+
+export async function renderShoppingSummary(res,request,store,name,qr,zone) {
+  const graphic=qr?await QRCode.toBuffer(request.code,{margin:3,width:320,errorCorrectionLevel:'M'}):null;
+  const document=openReport(res,'shopping-summary-'+request.code);
+  const format=value=>typeof value==='number'?amount(value,request.currency):'Unavailable';
+  documentBrand(document,store?.name,[store?.address,store?.phone].filter(Boolean).join(' | '));
+  document.fillColor('#231e18').fontSize(15).font('Helvetica-Bold').text('Shopping Summary - Payment Pending');
+  document.fontSize(10).font('Helvetica').moveDown(.5).text('Reference  '+request.code)
+    .text(new Date(request.createdAt).toLocaleString('en-IN',{timeZone:zone}));
+  if(name)document.text('Customer  '+name);
+  if(graphic){document.moveDown(.5).image(graphic,document.x,document.y,{width:110});document.moveDown();}
+  document.moveDown().font('Helvetica-Bold').text('Shopping items').moveDown(.5);
+  for(const item of request.items){
+    document.font('Helvetica-Bold').text(item.name);
+    document.font('Helvetica').text(item.quantity/1000+' x '+format(item.unitPrice)+'  |  '+format(item.total)).moveDown(.55);
+  }
+  document.moveDown(.6).font('Helvetica-Bold').fontSize(13).text('Estimated total  '+format(request.estimatedTotal),{align:'right'});
+  document.moveDown(.8).font('Helvetica').fontSize(9).text('Show this summary at the counter. The final invoice reflects the prices and quantities confirmed at payment.');
+  document.end();
+}
+
+export function renderInvoice(res, sale, payments, zone, options) {
+  res.type('application/pdf').attachment(sale.number + '.pdf');
+  writeInvoiceTo(res,sale,payments,zone,options);
+}
+export function writeInvoiceTo(stream,sale,payments,zone,{customerView=false}={}) {
   const document = documentFor(stream);
   const format = (value) => amount(value, sale.invoice.currency);
-  heading(
+  documentBrand(
     document,
     sale.invoice.name,
     [
@@ -70,8 +104,9 @@ export function writeInvoiceTo(stream,sale,payments,zone) {
     .text("Invoice " + sale.number);
   document
     .fontSize(10)
-    .text(new Date(sale.createdAt).toLocaleString("en-IN", { timeZone: zone }))
-    .moveDown();
+    .font("Helvetica").text(new Date(sale.createdAt).toLocaleString("en-IN", { timeZone: zone }));
+  if(sale.buyer?.name)document.text('Customer  '+sale.buyer.name+(sale.buyer.mobile?'  |  ******'+sale.buyer.mobile.slice(-4):''));
+  document.text(payments.some(row=>row.method==='credit'&&row.type==='sale')?'Payment status  Credit recorded':'Payment status  Paid').moveDown();
   sale.items.forEach((item) => {
     document
       .font("Helvetica-Bold")
@@ -111,12 +146,12 @@ export function writeInvoiceTo(stream,sale,payments,zone) {
           payment.method.toUpperCase() +
           "  " +
           format(payment.amount) +
-          (payment.reference ? "  " + payment.reference : ""),
+          (!customerView&&payment.reference ? "  " + payment.reference : ""),
       ),
     );
   for (const refund of sale.refunds)
     document.text(
-      "Refund  " + format(refund.net + refund.tax) + "  " + refund.reason,
+      "Refund  " + format(refund.net + refund.tax) + (!customerView&&refund.reason?"  "+refund.reason:""),
     );
   document.moveDown().text(sale.invoice.footer || "");
   document.end();
