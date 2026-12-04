@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { requireThat } from '../domain.js';
 import { renderInvoice, renderShoppingSummary } from '../receipts.js';
 import { id, validate } from '../validation.js';
-import { verifiedCustomer } from '../services/customer-verification.js';
+import { verifiedCustomer } from '../auth.js';
 import { customerBill, getOwnedRequest, listCustomerBills, ownedBill, requestDocument, shoppingDocumentContext } from '../services/customer-bills.js';
 
 const reference=z.string().trim().toUpperCase().regex(/^[A-Z0-9]{8,32}$/);
@@ -10,7 +10,7 @@ const paging=z.object({page:z.coerce.number().int().min(1).max(10000).default(1)
 const privateResponse=res=>res.set('Cache-Control','private, no-store');
 async function billOwner(req) {
   const row=await verifiedCustomer(req);
-  requireThat(row,403,'Verify your mobile number to access saved bills.');
+  requireThat(row,403,'Saved bills are unavailable for this shopping session.');
   return row;
 }
 const requestOf=req=>getOwnedRequest(req,validate(reference,req.params.code));

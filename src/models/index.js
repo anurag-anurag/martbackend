@@ -4,7 +4,6 @@ import { Role } from './role.js';
 import { User } from './user.js';
 import { Session } from './session.js';
 import { Customer } from './customer.js';
-import { CustomerVerification } from './customer-verification.js';
 import { Category } from './category.js';
 import { Supplier } from './supplier.js';
 import { Product } from './product.js';
@@ -25,7 +24,6 @@ export * from './role.js';
 export * from './user.js';
 export * from './session.js';
 export * from './customer.js';
-export * from './customer-verification.js';
 export * from './category.js';
 export * from './supplier.js';
 export * from './product.js';
@@ -46,7 +44,6 @@ export const allModels = [
   User,
   Session,
   Customer,
-  CustomerVerification,
   Category,
   Supplier,
   Product,

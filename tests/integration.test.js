@@ -19,7 +19,7 @@ import { getConfig } from '../src/config.js';
 import { attachLive } from '../src/live.js';
 import { hashPassword } from '../src/auth.js';
 import { createFirstOwner,runOwnerPrompt } from '../src/services/owner-setup.js';
-import { AuditLog,Customer,CustomerVerification,InventoryMovement,Payment,Product,Sale,ShoppingRequest,StoreSettings,User } from '../src/models.js';
+import { AuditLog,Customer,InventoryMovement,Payment,Product,Sale,ShoppingRequest,StoreSettings,User } from '../src/models.js';
 
 const base = new URL(process.env.MONGO_TEST_URI || 'mongodb://127.0.0.1:27017/?replicaSet=rs0');
 if (base.protocol !== 'mongodb:' || !['127.0.0.1','localhost'].includes(base.hostname)) throw new Error('Integration tests require loopback MongoDB.');
@@ -730,55 +730,51 @@ test('ranked catalogue reaches old products beyond the former cap and hides inac
 });
 
 
-test('verified mobile accounts and temporary request keys isolate real invoices', {timeout:60000}, async () => {
+test('name-and-mobile sessions reuse customers and isolate real invoices', {timeout:60000}, async () => {
   const root='/api/v1';
   const owner=supertest.agent(server), shopper=supertest.agent(server), stranger=supertest.agent(server);
   const guestBrowser=supertest.agent(server);
   const settings=await StoreSettings.findOne({key:'store'}).lean();
-  const begin=root+'/customer/verification/start', finish=root+'/customer/verification/complete', approve=root+'/admin/customer-verification/approve';
+  const login=root+'/customer/sign-in';
   await owner.post(root+'/auth/login').send({...credentials,portal:'staff'}).expect(200);
   await StoreSettings.updateOne({key:'store'},{$set:{customerExperience:{...experienceDefaults,mode:'shopping',qrCheckout:true,guestBrowsing:true,guestShopping:true,registration:true},taxEnabled:false}});
   try {
     const phone='9891267301';
-    async function issue(browser,purpose,mobile,name,customer) {
-      const flow=(await browser.post(begin).send({purpose,phone:mobile,name}).expect(201)).body;
-      assert.ok(!flow.pin);
-      await request.post(approve).send({reference:flow.reference,phone:mobile}).expect(401);
-      const {pin}=(await owner.post(approve).send({reference:flow.reference,phone:mobile,customer}).expect(200)).body;
-      const confirm={reference:flow.reference,secret:flow.secret,pin};
-      await request.post(finish).send({...confirm,secret:'x'.repeat(43)}).expect(422);
-      const result=(await browser.post(finish).send(confirm).expect(200)).body;
-      await browser.post(finish).send(confirm).expect(422);
-      return result;
-    }
-    const account=await issue(shopper,'register',phone,'Verified Shopper');
-    assert.equal(account.mobileVerified,true);
+    const signIn=async(browser,number,name)=>(await browser.post(login).send({phone:number,name}).expect(200)).body;
+    await shopper.post(login).send({phone:'invalid',name:'New Shopper'}).expect(422);
+    await shopper.post(login).send({phone,name:''}).expect(400);
+    const [account,returning]=await Promise.all([
+      signIn(shopper,phone,'New Shopper'),signIn(stranger,'+91 98912 67301','Returning Shopper'),
+    ]);
+    assert.equal(account.shoppingOnly,true);
     assert.equal(account.email,undefined);
-    assert.ok((await Customer.findOne({user:account._id})).mobileVerifiedAt);
-    await issue(stranger,'register','9891267302','Separate Shopper');
+    assert.equal(returning._id,account._id);
+    assert.equal(await Customer.countDocuments({phone:'+91'+phone}),1);
+    const initialName=(await Customer.findOne({user:account._id})).name;
     await shopper.get(root+'/admin/sales').expect(401);
-    const locked=(await shopper.post(begin).send({purpose:'login',phone}).expect(201)).body;
-    const lockPin=(await owner.post(approve).send({reference:locked.reference,phone}).expect(200)).body.pin;
-    for(let index=0;index<5;index++)await shopper.post(finish).send({reference:locked.reference,secret:locked.secret,pin:'00000000'}).expect(422);
-    await shopper.post(finish).send({reference:locked.reference,secret:locked.secret,pin:lockPin}).expect(422);
-    const expired=(await shopper.post(begin).send({purpose:'login',phone}).expect(201)).body;
-    await CustomerVerification.updateOne({reference:expired.reference},{$set:{expiresAt:new Date(Date.now()-1000)}});
-    await owner.post(approve).send({reference:expired.reference,phone}).expect(404);
+    await shopper.get(root+'/customer/profile').expect(403);
+    await shopper.put(root+'/customer/account').send({name:'Unauthorised edit'}).expect(403);
+    assert.deepEqual((await shopper.get(root+'/customer/account').expect(200)).body,{name:'New Shopper',phone:'+91'+phone});
+    assert.equal((await shopper.get(root+'/auth/session').set('X-Store-Portal','customer').expect(200)).body.shoppingOnly,true);
 
     const oldPhone='9891267303';
-    const legacy=(await owner.post(root+'/admin/customers').send({name:'Legacy Counter Shopper',phone:oldPhone}).expect(201)).body;
+    const legacy=await Customer.create({name:'Legacy Counter Shopper',phone:'098912 67303',email:'private-counter@example.test',notes:'Private note'});
     const legacyBrowser=supertest.agent(server);
-    const unlinked=(await legacyBrowser.post(begin).send({purpose:'register',phone:oldPhone,name:'Different Name'}).expect(201)).body;
-    await owner.post(approve).send({reference:unlinked.reference,phone:oldPhone}).expect(409);
-    const converted=await issue(legacyBrowser,'register',oldPhone,'Different Name',legacy._id);
-    assert.equal(converted.name,'Legacy Counter Shopper');
-    assert.equal(String((await Customer.findOne({user:converted._id}))._id),legacy._id);
+    const converted=await signIn(legacyBrowser,oldPhone,'Different Name');
+    assert.equal(String((await Customer.findOne({user:converted._id}))._id),legacy.id);
+    assert.equal(await Customer.countDocuments({phone:'098912 67303'}),1);
+    assert.deepEqual((await legacyBrowser.get(root+'/customer/account').expect(200)).body,{name:'Different Name',phone:'+91'+oldPhone});
+    assert.equal((await Customer.findById(legacy.id)).name,'Legacy Counter Shopper');
+    await StoreSettings.updateOne({key:'store'},{$set:{'customerExperience.registration':false}});
+    await request.post(login).send({phone:'9891267311',name:'Registration Closed'}).expect(403);
+    await signIn(legacyBrowser,oldPhone,'Different Name');
+    await StoreSettings.updateOne({key:'store'},{$set:{'customerExperience.registration':true}});
 
     const category=(await owner.post(root+'/admin/categories').send({name:'Invoice Demo Category',slug:'invoice-demo'}).expect(201)).body;
     const product=(await owner.post(root+'/admin/products').send({name:'Invoice Demo Flour',sku:'INVOICE-DEMO',category:category._id,unit:'piece',price:10000,purchasePrice:1900,opening:{quantity:5000}}).expect(201)).body;
     const counts=await Promise.all([Sale.countDocuments(),Payment.countDocuments()]);
     const make=async (browser,name)=> (await browser.post(root+'/catalog/requests').send({items:[{product:product._id,quantity:1000}],contact:{name}}).expect(201)).body;
-    const personal=await make(shopper,'Verified Shopper'), temporary=await make(guestBrowser,'Guest Shopper');
+    const personal=await make(shopper,'Ignored Name'), temporary=await make(guestBrowser,'Guest Shopper');
     const pathFor=ticket=>root+'/catalog/requests/'+ticket.code;
     const access=ticket=>({'X-Shopping-Access':ticket.access});
     const pdf=(response)=>assert.match(response.headers['content-type'],/^application\/pdf/);
@@ -786,7 +782,11 @@ test('verified mobile accounts and temporary request keys isolate real invoices'
     await request.get(pathFor(temporary)+'/documents').set(access(personal)).expect(404);
     await stranger.get(pathFor(personal)+'/documents').expect(404);
     await guestBrowser.get(pathFor(temporary)+'/summary.pdf').set(access(temporary)).expect(200).expect(pdf);
-    await shopper.get(pathFor(personal)+'/summary.pdf').expect(200).expect(pdf);
+    const savedRequest=await ShoppingRequest.findOne({code:personal.code});
+    assert.equal(savedRequest.contact.name,'New Shopper');
+    assert.equal(savedRequest.contact.mobile,phone);
+    assert.equal(savedRequest.customer,undefined);
+    await shopper.get(pathFor(personal)+'/summary.pdf').set(access(personal)).expect(200).expect(pdf);
     await guestBrowser.get(pathFor(temporary)+'/invoice.pdf').set(access(temporary)).expect(409);
     assert.deepEqual(await Promise.all([Sale.countDocuments(),Payment.countDocuments()]),counts);
     assert.equal((await Product.findById(product._id)).quantity,5000);
@@ -808,23 +808,19 @@ test('verified mobile accounts and temporary request keys isolate real invoices'
     await guestBrowser.get(pathFor(temporary)+'/invoice.pdf').set(access(temporary)).expect(200).expect(pdf);
     await request.get(pathFor(temporary)+'/invoice.pdf').expect(404);
     await owner.get(root+'/admin/sales/'+guestSale._id+'/invoice.pdf').expect(200).expect(pdf);
-    const history=(await shopper.get(root+'/customer/invoices').expect(200)).body;
-    assert.deepEqual(history.items.map(row=>row._id),[ownSale._id]);
-    const detail=(await shopper.get(root+'/customer/invoices/'+ownSale._id).expect(200)).body;
+    const detail=(await shopper.get(pathFor(personal)+'/documents').set(access(personal)).expect(200)).body.invoice;
     assert.equal(detail.status,'Paid');
     assert.equal(detail.items[0].unitPrice,10000);
     assert.ok(!('cost' in detail.items[0])&&!('buyer' in detail)&&!('actor' in detail));
-    await stranger.get(root+'/customer/invoices/'+ownSale._id+'/invoice.pdf').expect(404);
+    await shopper.get(pathFor(personal)+'/invoice.pdf').set(access(personal)).expect(200).expect(pdf);
+    await stranger.get(root+'/customer/invoices/'+ownSale._id+'/invoice.pdf').expect(403);
+    await shopper.get(root+'/customer/invoices').expect(403);
     await shopper.post(root+'/auth/logout').set('X-Store-Portal','customer').send({}).expect(204);
     const fresh=supertest.agent(server);
-    const returning=await issue(fresh,'login',phone,'Do not overwrite');
-    assert.equal(returning._id,account._id);
-    assert.equal(returning.name,'Verified Shopper');
-    await fresh.get(root+'/customer/invoices/'+ownSale._id+'/invoice.pdf').expect(200).expect(pdf);
-    await fresh.put(root+'/customer/account').send({name:'Verified Shopper',phone:'9891267309'}).expect(409);
-    const changed=await issue(fresh,'change','9891267309');
-    assert.equal(changed._id,account._id);
-    await fresh.get(root+'/customer/invoices/'+ownSale._id+'/invoice.pdf').expect(200).expect(pdf);
+    const restarted=await signIn(fresh,phone,'Do not overwrite');
+    assert.equal(restarted._id,account._id);
+    assert.equal((await Customer.findOne({user:account._id})).name,initialName);
+    await fresh.get(pathFor(personal)+'/invoice.pdf').expect(404);
   } finally {
     await StoreSettings.updateOne({key:'store'},{$set:{customerExperience:settings.customerExperience,taxEnabled:settings.taxEnabled}});
   }

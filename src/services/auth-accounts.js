@@ -32,6 +32,6 @@ export async function renewKioskSession(req,res,config) {
   const minutes=(await getExperience()).inactivityMinutes;
   if (req.session.expiresAt - Date.now() < (minutes - .4) * 60000) {
     await endSession(req,res,config);
-    await beginSession(req.user,res,config,req.session.verifiedMobile);
+    await beginSession(req.user,res,config,req.session);
   }
 }

@@ -22,18 +22,19 @@ const cookies={customer:'smartmart_customer_session',staff:'smartmart_staff_sess
 const lane=user=>user.role==='Customer'?'customer':'staff';
 const cookieOptions = config => ({ sameSite: 'strict', httpOnly: true, secure: config.secure, path: '/' });
 
-export function publicUser(user, verifiedMobile) {
+export function publicUser(user, session={}) {
+  if(session.shoppingMobile)return {_id:user.id,name:session.shoppingName,role:'Customer',shoppingOnly:true};
   return { _id: user.id, name: user.name, email: user.passwordlessOnly ? undefined : user.email, role: user.role,
-    ...(user.role==='Customer'&&{mobileVerified:!!verifiedMobile}), permissions: { reports:canReport(user),returns:canReturn(user) }, notifications: user.notifications };
+    ...(user.role==='Customer'&&{mobileVerified:!!session.verifiedMobile}), permissions: { reports:canReport(user),returns:canReturn(user) }, notifications: user.notifications };
 }
-export async function beginSession(user, res, config, verifiedMobile) {
+export async function beginSession(user, res, config, {verifiedMobile,shoppingName,shoppingMobile}={}) {
   const settings = user.role === 'Customer' ? await StoreSettings.findOne({ key: 'store' }).lean() : null;
   const duration = settings ? experienceOf(settings).inactivityMinutes * 60000 : 8 * 3600000;
   const sessionId = randomUUID();
-  await Session.create({ user: user.id, sessionId, expiresAt: new Date(Date.now() + duration), verifiedMobile });
+  const session=await Session.create({ user: user.id, sessionId, expiresAt: new Date(Date.now() + duration), verifiedMobile,shoppingName,shoppingMobile });
   const token = jwt.sign({ sid: sessionId }, config.JWT_SECRET, { subject: user.id, expiresIn: Math.floor(duration / 1000), issuer: 'smartmart360' });
   res.cookie(cookies[lane(user)], token, { ...cookieOptions(config), maxAge: duration });
-  return publicUser(user,verifiedMobile);
+  return publicUser(user,session);
 }
 export async function readSession(token, config) {
   if (!token) return null;
@@ -95,3 +96,8 @@ export async function verifyLogin(data) {
 }
 export const hashPassword = value => bcrypt.hash(value, 12);
 export const customerFor = user => user?.role === 'Customer' ? Customer.findOne({ user: user.id }) : null;
+
+export function verifiedCustomer(req) {
+  if(req.user?.role!=='Customer'||req.session?.shoppingMobile||!req.session?.verifiedMobile)return null;
+  return Customer.findOne({user:req.user.id,verifiedMobile:req.session.verifiedMobile});
+}

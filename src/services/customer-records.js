@@ -1,7 +1,7 @@
 ﻿import { z } from 'zod';
 import mongoose from 'mongoose';
 import { internationalMobile } from '../../Shared/whatsapp.mjs';
-import { Customer, Payment, Sale, ShoppingRequest, User } from '../models.js';
+import { Customer, Payment, Sale, Session, ShoppingRequest, User } from '../models.js';
 import { audit, transaction } from '../db.js';
 import { escapeRegex, requireThat } from '../domain.js';
 import * as v from '../validation.js';
@@ -44,6 +44,7 @@ function identityPhone(canonical) {
     : '\\+'+sep+number(digits);
   return new RegExp('^'+sep+prefix+sep+'$');
 }
+export const samePhone = phoneKey => [{phoneKey},{phoneKey:{$exists:false},phone:identityPhone(phoneKey)}];
 export function contactValues(data) {
   return {
     ...data,
@@ -54,7 +55,7 @@ export function contactValues(data) {
 export async function ensureUniqueContact({emailKey,phoneKey}, session, except, message=duplicateMessage) {
   const aliases=[];
   if(emailKey)aliases.push({emailKey},{emailKey:{$exists:false},email:new RegExp('^'+escapeRegex(emailKey)+'$','i')});
-  if(phoneKey)aliases.push({phoneKey},{phoneKey:{$exists:false},phone:identityPhone(phoneKey)});
+  if(phoneKey)aliases.push(...samePhone(phoneKey));
   if(!aliases.length)return;
   const existing=await Customer.exists({...(except&&{_id:{$ne:except}}),$or:aliases}).session(session);
   requireThat(!existing,409,message);
@@ -107,13 +108,16 @@ export async function saveCustomerRecord(id, data, actor) {
       const row=id?await Customer.findById(id).select('+address +notes +phoneKey +emailKey +verifiedMobile').session(session):new Customer({source:'in-store',createdBy:actor.id});
       requireThat(row,404,'Customer not found.');
       requireThat(row.status!=='archived',409,'Restore the customer before editing their profile.');
-      requireThat(!row.verifiedMobile||data.phone===undefined||values.phone===row.verifiedMobile,409,'Use verified mobile change to update this number.');
       if(id){
         // Keep unchanged legacy contacts editable even if duplicates already exist.
         if(data.email!==undefined&&(row.email||'').toLowerCase()===(values.email||'')){delete values.email;delete values.emailKey;}
         if(data.phone!==undefined&&(row.phone||'')===data.phone){delete values.phone;delete values.phoneKey;}
       }
       await ensureUniqueContact(values,session,id);
+      if(row.verifiedMobile&&values.phone!==undefined&&values.phone!==row.verifiedMobile){
+        row.set({verifiedMobile:undefined,mobileVerifiedAt:undefined});
+        if(row.user)await Session.deleteMany({user:row.user,verifiedMobile:{$exists:true}},{session});
+      }
       row.set(values);
       await row.save({session});
       if(row.user&&data.name!==undefined)await User.updateOne({_id:row.user,role:'Customer'},{$set:{name:row.name}},{session});

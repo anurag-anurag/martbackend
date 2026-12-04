@@ -1,7 +1,6 @@
 import { z } from 'zod';
-import { customerFor } from '../auth.js';
+import { customerFor,verifiedCustomer } from '../auth.js';
 import { getExperience } from '../services/experience.js';
-import { verifiedCustomer } from '../services/customer-verification.js';
 import { requireThat } from '../domain.js';
 import { id, quantity, required, string, validate } from '../validation.js';
 import { readProfile, writeProfile, readCustomerAccount, updateCustomerAccount } from '../services/customer-profile.js';
@@ -12,6 +11,7 @@ const profile = z.object({
 }).strict();
 const account = z.object({name:required(),phone:string(30).optional()}).strict();
 async function current(req) {
+  requireThat(!req.session?.shoppingMobile,403,'Saved profile data is unavailable for this shopping session.');
   const row = await customerFor(req.user);
   requireThat(row,404,'Customer profile was not found.');
   return row;
@@ -31,13 +31,18 @@ export async function putProfile(req,res) {
   if(!policy.recentlyViewed)delete data.recentlyViewed;
   res.json(visibleProfile(await writeProfile(await current(req),data),policy));
 }
-export async function getAccount(req,res) { res.json(await readCustomerAccount(await current(req),!!await verifiedCustomer(req))); }
+export async function getAccount(req,res) {
+  if(req.session.shoppingMobile)return res.json({name:req.session.shoppingName,phone:req.session.shoppingMobile});
+  res.json(await readCustomerAccount(await current(req),!!await verifiedCustomer(req)));
+}
 export async function putAccount(req,res) {
+  requireThat(!req.session.shoppingMobile,403,'Saved profile changes are unavailable for this shopping session.');
   await updateCustomerAccount(req.user.id,validate(account,req.body));
   res.status(204).end();
 }
 
 export async function getRequestContact(req,res) {
+  if(req.session.shoppingMobile)return res.json({name:req.session.shoppingName,mobile:req.session.shoppingMobile});
   const row=await current(req);
   res.json({name:row.name,mobile:row.phone||''});
 }

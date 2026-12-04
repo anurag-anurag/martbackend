@@ -9,7 +9,9 @@ import { maskedMobile } from '../../Shared/shopping.mjs';
 const reference=z.string().trim().toUpperCase().regex(/^[A-Z0-9]{8,32}$/);
 export const createRequest=async (req,res)=>{
   const data=v.validate(v.shopping,req.body);
-  const {ticket:row,staffEstimate,contact}=await createShoppingRequest(data,req.user,req.app.get('zone'));
+  const {ticket:row,staffEstimate,contact}=await createShoppingRequest(data,req.user,req.app.get('zone'),req.session?.shoppingMobile&&{
+    name:req.session.shoppingName,phone:req.session.shoppingMobile,
+  });
   const name=contact.name||'Guest Customer';
   await notify(req.app.get('io'),{key:'request:'+row.code,kind:'shopping-request',title:'New shopping request',
     customerName:name,maskedMobile:maskedMobile(contact.mobile),customerKind:contact.kind,

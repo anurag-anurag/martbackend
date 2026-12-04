@@ -79,7 +79,7 @@ export async function validateBag(items,user,zone) {
   allowShopping(experienceOf(store),user);
   await checkedQuote(groupItems(items),store,null,zone);
 }
-export async function createShoppingRequest({items,contact},user,zone) {
+export async function createShoppingRequest({items,contact},user,zone,shoppingContact) {
   const grouped=groupItems(items);
   const access=randomBytes(32).toString('base64url');
   const row=await transaction(async session=>{
@@ -88,8 +88,8 @@ export async function createShoppingRequest({items,contact},user,zone) {
     requireThat(store,403,'Shopping requests are disabled in Showroom Mode.');
     const policy=experienceOf(store);
     allowShopping(policy,user);
-    const customer=await customerFor(user);
-    const identity=requestContact(contact,customer,policy);
+    const customer=shoppingContact?null:await customerFor(user);
+    const identity=requestContact(shoppingContact?undefined:contact,customer||shoppingContact,policy);
     const quote=await checkedQuote(grouped,store,session,zone);
     const [request]=await ShoppingRequest.create([{code:randomBytes(12).toString('hex').toUpperCase(),status:'pending',customer:customer?._id,contact:identity,
       accessDigest:requestAccessDigest(access),accessExpiresAt:new Date(Date.now()+24*60*60000),qrIssued:policy.qrCheckout,

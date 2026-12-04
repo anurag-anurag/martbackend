@@ -43,7 +43,7 @@ export async function updateCustomerAccount(actor,data) {
     const contact=contactValues(data);
     if(data.phone===(row.phone||'')||data.phone===undefined){delete contact.phone;delete contact.phoneKey;}
     else {
-      requireThat(!row.verifiedMobile,409,'Use verified mobile change to update this number.');
+      requireThat(!row.verifiedMobile,409,'Contact the store to update the mobile number on this account.');
       requireThat(!data.phone||internationalMobile(data.phone),422,'Enter a valid mobile number.');
     }
     await ensureUniqueContact(contact,session,row.id);

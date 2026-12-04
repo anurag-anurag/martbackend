@@ -1,7 +1,7 @@
 import { Payment, Sale, ShoppingRequest, StoreSettings } from '../models.js';
 import { requireThat } from '../domain.js';
 import { requestedState,liveRequestStates } from '../constants/experience.js';
-import { verifiedCustomer } from './customer-verification.js';
+import { verifiedCustomer } from '../auth.js';
 import { requestAccessDigest,requestDeadline } from './shopping-requests.js';
 
 export async function getOwnedRequest(req,code) {

@@ -12,7 +12,6 @@ import { sales } from './sales.js';
 import { reports } from './reports.js';
 import { staffRoutes } from './routes/staff.js';
 import { customerRoutes } from './routes/customer-profile.js';
-import { customerVerificationRoutes } from './routes/customer-verification.js';
 import { authRoutes } from './routes/authentication.js';
 import { experienceRoutes } from './routes/experience.js';
 import { settingsRoutes } from './routes/settings.js';
@@ -77,7 +76,6 @@ export function createApp(config) {
   api.use(sessionMiddleware(config));
   api.use(authRoutes(config),settingsRoutes,experienceRoutes,notificationsRoutes);
   api.use(uploadRoutes(media),generationRoutes,whatsappRoutes());
-  api.use(customerVerificationRoutes(config));
   api.use(customerRoutes,staffRoutes,catalog,inventory,sales,reports);
   api.use((_req,res) => res.status(404).json({ message:'API route not found.' }));
   app.use('/api/v1',api);

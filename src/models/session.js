@@ -7,6 +7,8 @@ export const Session = model(
     expiresAt: { type: Date, ...req },
     sessionId: str({ ...req, unique: true }),
     verifiedMobile: str(),
+    shoppingName: str(),
+    shoppingMobile: str(),
   },
   [[{ expiresAt: 1 }, { expireAfterSeconds: 0 }], [{ user: 1 }]],
 );
