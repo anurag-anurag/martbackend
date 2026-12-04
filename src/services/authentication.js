@@ -1,10 +1,11 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import cookieParser from 'cookie-parser';
-import { randomUUID } from 'node:crypto';
+import { createHmac,randomBytes,randomUUID } from 'node:crypto';
 import { Customer, Session, User, StoreSettings } from '../models.js';
 import { experienceOf } from './experience.js';
 import { requireThat } from '../domain.js';
+import { samePhone } from './customer-records.js';
 
 export const MANAGEMENT = ['Owner','Admin'];
 export const STOCK = [...MANAGEMENT,'Inventory Manager'];
@@ -21,17 +22,29 @@ export const cookie = 'smartmart_session';
 const cookies={customer:'smartmart_customer_session',staff:'smartmart_staff_session'};
 const lane=user=>user.role==='Customer'?'customer':'staff';
 const cookieOptions = config => ({ sameSite: 'strict', httpOnly: true, secure: config.secure, path: '/' });
+const historyCookie='smartmart_bill_device';
+const historyDuration=30*24*3600000;
+
+export function billDeviceFor(req,res,user,mobile,config) {
+  const previous=req.cookies[historyCookie];
+  const token=typeof previous==='string'&&/^[\w-]{43}$/.test(previous)?previous:randomBytes(32).toString('base64url');
+  res.cookie(historyCookie,token,{...cookieOptions(config),maxAge:historyDuration});
+  return createHmac('sha256',config.JWT_SECRET).update('bill-device:'+user.id+':'+mobile+':'+token).digest('hex');
+}
+export function forgetBillDevice(res,config) {
+  res.clearCookie(historyCookie,cookieOptions(config));
+}
 
 export function publicUser(user, session={}) {
-  if(session.shoppingMobile)return {_id:user.id,name:session.shoppingName,role:'Customer',shoppingOnly:true};
+  if(session.shoppingMobile)return {_id:user.id,name:session.shoppingName,role:'Customer',shoppingOnly:true,mobileVerified:!!session.verifiedMobile};
   return { _id: user.id, name: user.name, email: user.passwordlessOnly ? undefined : user.email, role: user.role,
     ...(user.role==='Customer'&&{mobileVerified:!!session.verifiedMobile}), permissions: { reports:canReport(user),returns:canReturn(user) }, notifications: user.notifications };
 }
-export async function beginSession(user, res, config, {verifiedMobile,shoppingName,shoppingMobile}={}) {
+export async function beginSession(user, res, config, {verifiedMobile,shoppingName,shoppingMobile,billDevice}={}) {
   const settings = user.role === 'Customer' ? await StoreSettings.findOne({ key: 'store' }).lean() : null;
   const duration = settings ? experienceOf(settings).inactivityMinutes * 60000 : 8 * 3600000;
   const sessionId = randomUUID();
-  const session=await Session.create({ user: user.id, sessionId, expiresAt: new Date(Date.now() + duration), verifiedMobile,shoppingName,shoppingMobile });
+  const session=await Session.create({ user: user.id, sessionId, expiresAt: new Date(Date.now() + duration), verifiedMobile,shoppingName,shoppingMobile,billDevice });
   const token = jwt.sign({ sid: sessionId }, config.JWT_SECRET, { subject: user.id, expiresIn: Math.floor(duration / 1000), issuer: 'smartmart360' });
   res.cookie(cookies[lane(user)], token, { ...cookieOptions(config), maxAge: duration });
   return publicUser(user,session);
@@ -98,6 +111,9 @@ export const hashPassword = value => bcrypt.hash(value, 12);
 export const customerFor = user => user?.role === 'Customer' ? Customer.findOne({ user: user.id }) : null;
 
 export function verifiedCustomer(req) {
-  if(req.user?.role!=='Customer'||req.session?.shoppingMobile||!req.session?.verifiedMobile)return null;
-  return Customer.findOne({user:req.user.id,verifiedMobile:req.session.verifiedMobile});
+  const mobile=req.session?.verifiedMobile;
+  if(req.user?.role!=='Customer'||!mobile)return null;
+  if(req.session.shoppingMobile!==undefined&&req.session.shoppingMobile!==mobile)return null;
+  const match=req.session.shoppingMobile?{$or:samePhone(mobile)}:{verifiedMobile:mobile};
+  return Customer.findOne({user:req.user.id,...match,status:{$ne:'archived'}});
 }

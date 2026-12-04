@@ -2,17 +2,11 @@ import { z } from 'zod';
 import { requireThat } from '../domain.js';
 import { renderInvoice, renderShoppingSummary } from '../receipts.js';
 import { id, validate } from '../validation.js';
-import { verifiedCustomer } from '../auth.js';
-import { customerBill, getOwnedRequest, listCustomerBills, ownedBill, requestDocument, shoppingDocumentContext } from '../services/customer-bills.js';
+import { billScope,customerBill,getOwnedRequest,listCustomerBills,ownedBill,requestDocument,shoppingDocumentContext } from '../services/customer-bills.js';
 
 const reference=z.string().trim().toUpperCase().regex(/^[A-Z0-9]{8,32}$/);
 const paging=z.object({page:z.coerce.number().int().min(1).max(10000).default(1),limit:z.coerce.number().int().min(1).max(30).default(15)});
 const privateResponse=res=>res.set('Cache-Control','private, no-store');
-async function billOwner(req) {
-  const row=await verifiedCustomer(req);
-  requireThat(row,403,'Saved bills are unavailable for this shopping session.');
-  return row;
-}
 const requestOf=req=>getOwnedRequest(req,validate(reference,req.params.code));
 
 export async function requestDocuments(req,res) {
@@ -40,17 +34,17 @@ export async function requestInvoice(req,res) {
 }
 
 export async function customerInvoices(req,res) {
-  privateResponse(res).json(await listCustomerBills(await billOwner(req),validate(paging,req.query)));
+  privateResponse(res).json(await listCustomerBills(await billScope(req),validate(paging,req.query)));
 }
 
 export async function customerInvoiceDetail(req,res) {
-  const account=await billOwner(req);
-  const {sale,payments}=await ownedBill({_id:validate(id,req.params.id),customer:account.id});
+  const scope=await billScope(req);
+  const {sale,payments}=await ownedBill({_id:validate(id,req.params.id),...scope});
   privateResponse(res).json(customerBill(sale,payments,true));
 }
 
 export async function customerInvoicePdf(req,res) {
-  const account=await billOwner(req);
-  const {sale,payments}=await ownedBill({_id:validate(id,req.params.id),customer:account.id},true);
+  const scope=await billScope(req);
+  const {sale,payments}=await ownedBill({_id:validate(id,req.params.id),...scope},true);
   renderInvoice(privateResponse(res),sale,payments,req.app.get('zone'),{customerView:true});
 }

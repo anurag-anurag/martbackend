@@ -15,6 +15,7 @@ export function viewSale(data,user,availability) {
   if(data.customer?._id)visible.customer=data.customer._id;
   if(data.request?._id)visible.request=data.request._id;
   delete visible.whatsapp;
+  delete visible.billDevice;
   return {...visible,delivery:deliveryView(data,availability)};
 }
 

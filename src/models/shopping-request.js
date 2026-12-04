@@ -5,6 +5,7 @@ export const ShoppingRequest = model(
   {
     code: str({ ...req, unique: true }),
     customer: oid("Customer"),
+    billDevice: str({select:false}),
     contact:{name:str(),mobile:str(),kind:str({enum:['guest','registered']})},
     status: str({ enum: ["open","pending","retrieved","processing","completed","cancelled","expired"], default:"pending" }),
     items: [

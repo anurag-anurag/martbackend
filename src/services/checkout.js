@@ -19,7 +19,7 @@ export async function checkout(data, user, zone, whatsappReady=false) {
       return { document: existing, created: false };
     }
     const settings = await StoreSettings.findOne({ key: 'store' }).session(session);
-    const request = data.request && await ShoppingRequest.findOne({ _id: data.request, status:{$in:liveRequestStates},...liveWindow() }).session(session);
+    const request = data.request && await ShoppingRequest.findOne({ _id: data.request, status:{$in:liveRequestStates},...liveWindow() }).select('+billDevice').session(session);
     requireThat(!data.request || request, 409, 'Shopping request has expired, been cancelled, or already billed.');
     if(request?.pricingFingerprint){
       const current=quoteSignature(await quoteItems(request.items.map(item=>item.toObject()),settings.taxEnabled,{session,zone}));
@@ -57,7 +57,7 @@ export async function checkout(data, user, zone, whatsappReady=false) {
       taxEnabled: settings.taxEnabled, footer: settings.invoiceFooter, locale: settings.customerExperience?.language||settings.locale };
     const whatsapp=initialDelivery(data,buyer,billing,invoice.locale,user,total,whatsappReady);
     const [document] = await Sale.create([{ number, key: data.key, fingerprint: signature, actor: user, customer,buyer,whatsapp,request: request?._id,requestCode:request?.code,
-      items, ...totals, total, invoice }], { session });
+      billDevice:request?.billDevice,items, ...totals, total, invoice }], { session });
     await Payment.insertMany(data.payments.map(payment => ({ ...payment, type: 'sale', sale: document.id, actor: user, customer })), { session });
     if (request) {
       request.sale = document.id;

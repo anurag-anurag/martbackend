@@ -1,14 +1,26 @@
+import { indianMobile } from '../../Shared/shopping.mjs';
 import { Payment, Sale, ShoppingRequest, StoreSettings } from '../models.js';
 import { requireThat } from '../domain.js';
 import { requestedState,liveRequestStates } from '../constants/experience.js';
 import { verifiedCustomer } from '../auth.js';
 import { requestAccessDigest,requestDeadline } from './shopping-requests.js';
 
+export async function billScope(req) {
+  const account=await verifiedCustomer(req);
+  const number=account&&indianMobile(req.session.verifiedMobile);
+  const filters=[];
+  if(number)filters.push({'buyer.mobile':{$in:['+91'+number,'91'+number,number,'0'+number]}},
+    {customer:account.id,'buyer.mobile':{$in:['',null]}});
+  if(req.session.billDevice)filters.push({billDevice:req.session.billDevice});
+  return filters.length?{$or:filters}:{_id:null};
+}
+
 export async function getOwnedRequest(req,code) {
   const account=await verifiedCustomer(req);
   const access=req.get('x-shopping-access');
   const scope=[];
   if(account)scope.push({customer:account.id});
+  if(req.session?.billDevice)scope.push({billDevice:req.session.billDevice});
   if(typeof access==='string'&&/^[\w-]{43}$/.test(access))scope.push({
     accessDigest:requestAccessDigest(access),accessExpiresAt:{$gt:new Date()},
   });
@@ -41,8 +53,7 @@ export function customerBill(sale,payments,details=false) {
     })};
 }
 
-export async function listCustomerBills(account,{page,limit}) {
-  const filter={customer:account.id};
+export async function listCustomerBills(filter,{page,limit}) {
   const [rows,total]=await Promise.all([
     Sale.find(filter).select(listFields).sort({createdAt:-1,_id:-1}).skip((page-1)*limit).limit(limit).lean(),
     Sale.countDocuments(filter),

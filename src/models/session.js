@@ -9,6 +9,7 @@ export const Session = model(
     verifiedMobile: str(),
     shoppingName: str(),
     shoppingMobile: str(),
+    billDevice: str(),
   },
   [[{ expiresAt: 1 }, { expireAfterSeconds: 0 }], [{ user: 1 }]],
 );

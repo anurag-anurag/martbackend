@@ -2,7 +2,7 @@ import QRCode from 'qrcode';
 import { requireThat } from '../domain.js';
 import { publicStoreSettings,storeSettings,updateSettings } from '../services/settings.js';
 
-export const getPublicSettings=async (req,res)=>res.json({...await publicStoreSettings(),timezone:req.app.get('zone')});
+export const getPublicSettings=async (req,res)=>res.json({...await publicStoreSettings(),timezone:req.app.get('zone'),billHistory:'browser'});
 export const getStoreSettings=async (_req,res)=>res.json(await storeSettings());
 export async function getAccessCodes(req,res) {
   const {origin}=req.body||{};

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { indianMobile } from '../../Shared/shopping.mjs';
-import { beginSession, endSession } from '../auth.js';
+import { beginSession,billDeviceFor,endSession } from '../auth.js';
 import { transaction } from '../db.js';
 import { requireThat } from '../domain.js';
 import { Customer,User } from '../models.js';
@@ -35,5 +35,5 @@ export async function startMobileSession(req,res,{name,phone},config,{registrati
     throw error;
   }
   await endSession(req,res,config,'customer');
-  return beginSession(user,res,config,{shoppingName:name,shoppingMobile:mobile});
+  return beginSession(user,res,config,{shoppingName:name,shoppingMobile:mobile,billDevice:billDeviceFor(req,res,user,mobile,config)});
 }

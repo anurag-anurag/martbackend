@@ -1,4 +1,5 @@
-import { SALES } from '../auth.js';
+import { billDeviceFor,SALES } from '../auth.js';
+import { Session } from '../models.js';
 import { reportFailure } from '../utils/operational-log.js';
 import { notify } from '../notifications.js';
 import { createShoppingRequest, validateBag, getPublicRequest, staffRequests, retrieveRequest,cancelShoppingRequest,requestHistory,requestRecord } from '../services/shopping-requests.js';
@@ -9,9 +10,16 @@ import { maskedMobile } from '../../Shared/shopping.mjs';
 const reference=z.string().trim().toUpperCase().regex(/^[A-Z0-9]{8,32}$/);
 export const createRequest=async (req,res)=>{
   const data=v.validate(v.shopping,req.body);
-  const {ticket:row,staffEstimate,contact}=await createShoppingRequest(data,req.user,req.app.get('zone'),req.session?.shoppingMobile&&{
-    name:req.session.shoppingName,phone:req.session.shoppingMobile,
-  });
+  let shopper;
+  if(req.session?.shoppingMobile){
+    let billDevice=req.session.billDevice;
+    if(!billDevice){
+      billDevice=billDeviceFor(req,res,req.user,req.session.shoppingMobile,req.app.get('whatsappConfig'));
+      await Session.updateOne({_id:req.session.id},{$set:{billDevice}});
+    }
+    shopper={name:req.session.shoppingName,phone:req.session.shoppingMobile,billDevice};
+  }
+  const {ticket:row,staffEstimate,contact}=await createShoppingRequest(data,req.user,req.app.get('zone'),shopper);
   const name=contact.name||'Guest Customer';
   await notify(req.app.get('io'),{key:'request:'+row.code,kind:'shopping-request',title:'New shopping request',
     customerName:name,maskedMobile:maskedMobile(contact.mobile),customerKind:contact.kind,

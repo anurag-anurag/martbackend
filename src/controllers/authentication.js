@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { endSession,publicUser } from '../auth.js';
+import { endSession,forgetBillDevice,publicUser } from '../auth.js';
 import { registerCustomer,renewKioskSession,signIn } from '../services/auth-accounts.js';
 import { account,login,required,string,validate } from '../validation.js';
 import { startMobileSession } from '../services/customer-mobile.js';
@@ -18,6 +18,7 @@ export const authHandlers = config => ({
     res.status(204).end();
   },
   logout:async (req,res) => {
+    if(req.authLane==='customer'||req.user?.role==='Customer')forgetBillDevice(res,config);
     await endSession(req,res,config);
     res.status(204).end();
   },

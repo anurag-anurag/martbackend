@@ -760,7 +760,10 @@ test('mobile sign-in requires an existing number and explicit registration isola
       assert.equal(headers['set-cookie'],undefined);
     });
     assert.equal(await Customer.countDocuments({phone:'+91'+phone}),0);
-    const account=(await shopper.post(register).send({phone,name:'New Shopper'}).expect(201)).body;
+    const registration=await shopper.post(register).send({phone,name:'New Shopper'}).expect(201);
+    const account=registration.body;
+    const deviceCookie=registration.headers['set-cookie'].find(cookie=>cookie.startsWith('smartmart_bill_device=')).split(';')[0];
+    assert.match(registration.headers['set-cookie'].find(cookie=>cookie.startsWith('smartmart_bill_device=')),/HttpOnly/);
     const returning=await signIn(stranger,'+91 98912 67301','Returning Shopper');
     await request.post(register).send({phone:'+91 98912 67301',name:'Duplicate Name'}).expect(409);
     const concurrent=await Promise.all([1,2].map(()=>request.post(register).send({phone:'9891267312',name:'Concurrent Shopper'})));
@@ -834,14 +837,21 @@ test('mobile sign-in requires an existing number and explicit registration isola
     assert.equal(detail.items[0].unitPrice,10000);
     assert.ok(!('cost' in detail.items[0])&&!('buyer' in detail)&&!('actor' in detail));
     await shopper.get(pathFor(personal)+'/invoice.pdf').set(access(personal)).expect(200).expect(pdf);
-    await stranger.get(root+'/customer/invoices/'+ownSale._id+'/invoice.pdf').expect(403);
-    await shopper.get(root+'/customer/invoices').expect(403);
+    await shopper.get(root+'/customer/invoices/'+ownSale._id+'/invoice.pdf').expect(200).expect(pdf);
+    await stranger.get(root+'/customer/invoices/'+ownSale._id+'/invoice.pdf').expect(404);
+    await stranger.get(root+'/customer/invoices').expect(200,{items:[],total:0,page:1});
+    const {body:history}=await shopper.get(root+'/customer/invoices').expect(200);
+    assert.deepEqual(history.items.map(row=>row._id),[ownSale._id]);
+    const sameBrowser=supertest.agent(server);
+    await sameBrowser.post(login).set('Cookie',deviceCookie).send({phone,name:'Same Device'}).expect(200);
+    assert.deepEqual((await sameBrowser.get(root+'/customer/invoices').expect(200)).body.items.map(row=>row._id),[ownSale._id]);
     await shopper.post(root+'/auth/logout').set('X-Store-Portal','customer').send({}).expect(204);
     const fresh=supertest.agent(server);
     const restarted=await signIn(fresh,phone,'Do not overwrite');
     assert.equal(restarted._id,account._id);
     assert.equal((await Customer.findOne({user:account._id})).name,initialName);
     await fresh.get(pathFor(personal)+'/invoice.pdf').expect(404);
+    await fresh.get(root+'/customer/invoices').expect(200,{items:[],total:0,page:1});
   } finally {
     await StoreSettings.updateOne({key:'store'},{$set:{customerExperience:settings.customerExperience,taxEnabled:settings.taxEnabled}});
   }

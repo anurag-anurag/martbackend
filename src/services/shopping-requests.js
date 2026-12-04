@@ -92,6 +92,7 @@ export async function createShoppingRequest({items,contact},user,zone,shoppingCo
     const identity=requestContact(shoppingContact?undefined:contact,customer||shoppingContact,policy);
     const quote=await checkedQuote(grouped,store,session,zone);
     const [request]=await ShoppingRequest.create([{code:randomBytes(12).toString('hex').toUpperCase(),status:'pending',customer:customer?._id,contact:identity,
+      billDevice:shoppingContact?.billDevice,
       accessDigest:requestAccessDigest(access),accessExpiresAt:new Date(Date.now()+24*60*60000),qrIssued:policy.qrCheckout,
       items:quote.map(({product,variant,quantity,name,sellingPrice,total,discount,savings,originalUnit})=>({product,variant,quantity,name,quotedUnit:sellingPrice,quotedTotal:total,quotedDiscount:discount,quotedSavings:savings,quotedMrp:originalUnit})),
       expiresAt:new Date(Date.now()+policy.requestExpirationMinutes*60000),
