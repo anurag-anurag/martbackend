@@ -90,6 +90,17 @@ test('accounts, catalogue, stock, billing, receipts and reports share a real Mon
     await request.post('/api/auth/login').set('Origin','https://untrusted.example').send(credentials).expect(403);
     await auth(cashierClient,cashier,'staff').then(row => assert.equal(row.status,200));
     await cashierClient.get('/api/admin/settings').expect(403);
+    const accessQr='/api/v1/admin/settings/access-qr';
+    const origin='http://localhost:5173';
+    await request.post(accessQr).send({origin}).expect(401);
+    await cashierClient.post(accessQr).send({origin}).expect(403);
+    await ownerClient.post(accessQr).send({origin:'https://untrusted.example'}).expect(422);
+    const codes=(await ownerClient.post(accessQr).send({origin}).expect(200)).body;
+    assert.equal(codes.customer.url,origin+'/');
+    assert.equal(codes.admin.url,origin+'/admin/login');
+    assert.match(codes.customer.image,/^data:image\/png;base64,/);
+    assert.match(codes.admin.image,/^data:image\/png;base64,/);
+    assert.notEqual(codes.admin.image,codes.customer.image);
     await guestClient.post('/api/auth/register').send(guest).expect(201);
     const mismatch=await auth(guestClient,{email:guest.email,password:guest.password},'staff');
     assert.equal(mismatch.status,403);

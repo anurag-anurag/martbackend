@@ -1,6 +1,6 @@
 import PDFDocument from "pdfkit";
 import QRCode from "qrcode";
-import { sunDisc,sunHorizon,sunRays } from "../../Shared/surya-brand.mjs";
+import { readFileSync } from "node:fs";
 
 const amount = (value, currency = "INR") =>
   currency +
@@ -46,115 +46,181 @@ function heading(document, title, description) {
     .text(description)
     .moveDown(1.4);
 }
-function documentBrand(document,name,details) {
-  const x=document.x,y=document.y;
-  document.save().translate(x,y).scale(.57)
-    .lineCap('round').lineWidth(2.8).path(sunDisc).stroke('#302414')
-    .path(sunRays).stroke('#302414').path(sunHorizon).stroke('#302414').restore();
-  document.fillColor('#231e18').font('Helvetica-Bold').fontSize(20)
-    .text(name||'Store',x+52,y+2,{width:document.page.width-x-94});
-  if(details)document.font('Helvetica').fontSize(9).fillColor('#51483d').text(details);
-  document.x=x;
-  document.y=Math.max(document.y,y+42)+14;
+const goldenLogo=readFileSync(new URL('../assets/golden-surya.png',import.meta.url));
+const ink='#292139', purple='#5E4383', cream='#FFF4DB', gold='#FFCE75';
+const muted='#59516A', border='#E5DDEE', pale='#F5F0FA', white='#FFFFFF';
+const padding=42;
+const width=doc=>doc.page.width-padding*2;
+const date=(value,zone)=>new Intl.DateTimeFormat('en-IN',{dateStyle:'medium',timeStyle:'short',timeZone:zone}).format(new Date(value));
+
+function text(doc,value,x,y,span,{size=10,color=ink,bold=false,align='left',height}={}) {
+  return doc.font(bold?'Helvetica-Bold':'Helvetica').fontSize(size).fillColor(color)
+    .text(String(value),x,y,{width:span,align,...(height&&{height,ellipsis:true})});
+}
+function header(doc,{store,contacts,title,badge,qr}) {
+  const w=width(doc),right=padding+w;
+  doc.roundedRect(padding,42,w,132,13).fill(ink);
+  doc.roundedRect(padding+15,57,58,54,11).fill(cream);
+  doc.image(goldenLogo,padding+20,65,{fit:[48,38],align:'center',valign:'center'});
+  const brand=padding+86;
+  text(doc,store||'Store',brand,60,qr?w-218:w-105,{size:20,color:white,bold:true,height:45});
+  if(contacts)text(doc,contacts,brand,103,qr?w-218:w-105,{size:9,color:'#E5D8F3',height:22});
+  text(doc,title,padding+16,140,qr?w-153:w-152,{size:20,color:white,bold:true,height:26});
+  if(qr) {
+    doc.roundedRect(right-110,51,98,98,8).fill(white);
+    doc.image(qr,right-106,55,{width:90});
+    text(doc,'SCAN AT COUNTER',right-112,153,102,{size:8,color:gold,bold:true,align:'center',height:12});
+    doc.roundedRect(right-258,138,128,23,7).fill(gold);
+    text(doc,badge,right-255,145,122,{size:8,bold:true,align:'center',height:11});
+  } else {
+    doc.roundedRect(right-132,131,117,28,8).fill(gold);
+    text(doc,badge,right-129,140,111,{size:9,bold:true,align:'center',height:11});
+  }
+  doc.x=padding;
+  doc.y=188;
+}
+function field(doc,label,value,x,y,w) {
+  text(doc,label,x,y,w,{size:8,bold:true,color:purple,height:11});
+  text(doc,value,x,y+14,w,{size:10,height:26});
+}
+function details(doc,{referenceLabel,reference,created,buyer}) {
+  const w=width(doc),x=padding+13,gap=16,y=doc.y;
+  doc.roundedRect(padding,y,w,buyer?82:56,9).fill(pale);
+  field(doc,referenceLabel,reference,x,y+10,w*.56);
+  field(doc,'DATE AND TIME',created,padding+w*.60,y+10,w*.35);
+  if(buyer)field(doc,'CUSTOMER',buyer,x,y+44,w-gap*2);
+  doc.x=padding;
+  doc.y=y+(buyer?100:74);
+}
+function space(doc,height) {
+  if(doc.y+height<=doc.page.height-padding-30)return false;
+  doc.addPage();
+  doc.x=padding;
+  doc.y=padding;
+  return true;
+}
+function lineTable(doc,items) {
+  const w=width(doc),x=padding+11;
+  const columns=[
+    {title:'ITEM',x,width:w*.47},
+    {title:'QTY',x:padding+w*.50,width:w*.10,align:'right'},
+    {title:'UNIT PRICE',x:padding+w*.62,width:w*.15,align:'right'},
+    {title:'AMOUNT',x:padding+w*.79,width:w*.185,align:'right'},
+  ];
+  const drawHeading=()=>{
+    const y=doc.y;
+    doc.roundedRect(padding,y,w,28,6).fill(purple);
+    for(const column of columns)text(doc,column.title,column.x,y+10,column.width,{size:8,bold:true,color:white,align:column.align,height:11});
+    doc.y=y+28;
+  };
+  drawHeading();
+  items.forEach((line,index)=>{
+    const labelHeight=doc.font('Helvetica-Bold').fontSize(10).heightOfString(line.name,{width:columns[0].width});
+    const notesHeight=line.notes?doc.font('Helvetica').fontSize(8).heightOfString(line.notes,{width:columns[0].width}):0;
+    const values=[line.quantity,line.unitPrice,line.amount];
+    const valueHeight=Math.max(...values.map((value,index)=>doc.font(index===2?'Helvetica-Bold':'Helvetica').fontSize(9)
+      .heightOfString(String(value),{width:columns[index+1].width})));
+    const height=Math.max(32,labelHeight+notesHeight+18,valueHeight+16);
+    if(space(doc,height+28))drawHeading();
+    const y=doc.y;
+    if(index%2===0)doc.rect(padding,y,w,height).fill(pale);
+    doc.moveTo(padding,y+height).lineTo(padding+w,y+height).strokeColor(border).lineWidth(.5).stroke();
+    text(doc,line.name,x,y+8,columns[0].width,{size:10,bold:true});
+    if(line.notes)text(doc,line.notes,x,y+10+labelHeight,columns[0].width,{size:8,color:muted});
+    for(const [offset,value] of values.entries()){
+      const column=columns[offset+1];
+      text(doc,value,column.x,y+8,column.width,{size:9,bold:offset===2,align:'right'});
+    }
+    doc.x=padding;
+    doc.y=y+height;
+  });
+  doc.y+=17;
+}
+function totals(doc,rows,label,value) {
+  const w=width(doc),span=228,x=padding+w-span;
+  space(doc,rows.length*20+68);
+  for(const [key,amount] of rows){
+    const y=doc.y;
+    text(doc,key,x,y,120,{size:9,color:muted});
+    text(doc,amount,x+125,y,span-125,{size:9,align:'right'});
+    doc.y=y+20;
+  }
+  const y=doc.y;
+  doc.roundedRect(x-10,y,span+10,38,7).fill(cream);
+  text(doc,label,x+3,y+13,106,{size:11,bold:true});
+  text(doc,value,x+109,y+12,span-121,{size:12,bold:true,align:'right'});
+  doc.x=padding;
+  doc.y=y+52;
+}
+function note(doc,value) {
+  const w=width(doc);
+  const height=doc.font('Helvetica').fontSize(9).heightOfString(value,{width:w});
+  space(doc,height+6);
+  text(doc,value,padding,doc.y,w,{size:9,color:muted});
+  doc.y+=5;
+}
+function finish(doc,title) {
+  const pages=doc.bufferedPageRange();
+  for(let index=0;index<pages.count;index++){
+    doc.switchToPage(pages.start+index);
+    const w=width(doc),y=doc.page.height-padding-17;
+    doc.moveTo(padding,y-7).lineTo(padding+w,y-7).lineWidth(.5).strokeColor(border).stroke();
+    text(doc,title,padding,y,w-70,{size:8,color:muted,height:10});
+    text(doc,(index+1)+' / '+pages.count,padding+w-60,y,60,{size:8,color:muted,align:'right',height:10});
+  }
+  doc.end();
 }
 
 export async function renderShoppingSummary(res,request,store,name,qr,zone) {
-  const graphic=qr?await QRCode.toBuffer(request.code,{margin:3,width:320,errorCorrectionLevel:'M'}):null;
+  const graphic=qr?await QRCode.toBuffer(request.code,{margin:4,width:360,errorCorrectionLevel:'M'}):null;
   const document=openReport(res,'shopping-summary-'+request.code);
   const format=value=>typeof value==='number'?amount(value,request.currency):'Unavailable';
-  documentBrand(document,store?.name,[store?.address,store?.phone].filter(Boolean).join(' | '));
-  document.fillColor('#231e18').fontSize(15).font('Helvetica-Bold').text('Shopping Summary - Payment Pending');
-  document.fontSize(10).font('Helvetica').moveDown(.5).text('Reference  '+request.code)
-    .text(new Date(request.createdAt).toLocaleString('en-IN',{timeZone:zone}));
-  if(name)document.text('Customer  '+name);
-  if(graphic){document.moveDown(.5).image(graphic,document.x,document.y,{width:110});document.moveDown();}
-  document.moveDown().font('Helvetica-Bold').text('Shopping items').moveDown(.5);
-  for(const item of request.items){
-    document.font('Helvetica-Bold').text(item.name);
-    document.font('Helvetica').text(item.quantity/1000+' x '+format(item.unitPrice)+'  |  '+format(item.total)).moveDown(.55);
-  }
-  document.moveDown(.6).font('Helvetica-Bold').fontSize(13).text('Estimated total  '+format(request.estimatedTotal),{align:'right'});
-  document.moveDown(.8).font('Helvetica').fontSize(9).text('Show this summary at the counter. The final invoice reflects the prices and quantities confirmed at payment.');
-  document.end();
+  header(document,{store:store?.name,contacts:[store?.address,store?.phone].filter(Boolean).join(' | '),
+    title:'Shopping Summary',badge:'PAYMENT PENDING',qr:graphic});
+  details(document,{referenceLabel:'SHOPPING REFERENCE',reference:request.code,created:date(request.createdAt,zone),buyer:name});
+  lineTable(document,request.items.map(item=>({name:item.name,quantity:item.quantity/1000,
+    unitPrice:format(item.unitPrice),amount:format(item.total)})));
+  totals(document,[],'Estimated total',format(request.estimatedTotal));
+  note(document,'Payment pending. Show this summary at the counter. The final invoice reflects the prices and quantities confirmed at payment.');
+  finish(document,'Shopping summary | Payment pending');
 }
 
-export function renderInvoice(res, sale, payments, zone, options) {
-  res.type('application/pdf').attachment(sale.number + '.pdf');
+export function renderInvoice(res,sale,payments,zone,options) {
+  res.type('application/pdf').attachment(sale.number+'.pdf');
   writeInvoiceTo(res,sale,payments,zone,options);
 }
 export function writeInvoiceTo(stream,sale,payments,zone,{customerView=false}={}) {
-  const document = documentFor(stream);
-  const format = (value) => amount(value, sale.invoice.currency);
-  documentBrand(
-    document,
-    sale.invoice.name,
-    [
-      sale.invoice.address,
-      sale.invoice.phone,
-      sale.invoice.taxEnabled &&
-        sale.invoice.taxId &&
-        "GSTIN " + sale.invoice.taxId,
-    ]
-      .filter(Boolean)
-      .join(" | "),
-  );
-  document
-    .fillColor("#142219")
-    .fontSize(15)
-    .text("Invoice " + sale.number);
-  document
-    .fontSize(10)
-    .font("Helvetica").text(new Date(sale.createdAt).toLocaleString("en-IN", { timeZone: zone }));
-  if(sale.buyer?.name)document.text('Customer  '+sale.buyer.name+(sale.buyer.mobile?'  |  ******'+sale.buyer.mobile.slice(-4):''));
-  document.text(payments.some(row=>row.method==='credit'&&row.type==='sale')?'Payment status  Credit recorded':'Payment status  Paid').moveDown();
-  sale.items.forEach((item) => {
-    document
-      .font("Helvetica-Bold")
-      .text(item.name + (item.variant ? " / " + item.variant : ""));
-    document
-      .font("Helvetica")
-      .text(
-        item.quantity / 1000 +
-          " " +
-          item.unit +
-          " x " +
-          format(item.sellingPrice ?? item.unitPrice) +
-          (item.originalUnit > (item.sellingPrice ?? item.unitPrice) ? "   |   MRP " + format(item.originalUnit) : "") +
-          "   |   Discount " +
-          format(Math.max(item.customerSavings||0,item.discount)) +
-          (sale.invoice.taxEnabled ? "   |   GST " + format(item.tax) : "") +
-          "   |   " +
-          format(item.net + item.tax),
-      )
-      .moveDown(0.55);
-  });
-  const discount=sale.items.reduce((sum,item)=>sum+Math.max(item.customerSavings||0,item.discount),0);
-  document.moveDown().text("Before discounts  " + format(sale.net+discount), {align:"right"});
-  document.text("Discounts and savings  " + format(discount), {align:"right"});
-  if (sale.invoice.taxEnabled)
-    document.text("GST  " + format(sale.tax), { align: "right" });
-  document
-    .fontSize(15)
-    .text("Total  " + format(sale.total), { align: "right" })
-    .moveDown();
-  document.fontSize(10);
-  payments
-    .filter((payment) => payment.type === "sale")
-    .forEach((payment) =>
-      document.text(
-        "Recorded " +
-          payment.method.toUpperCase() +
-          "  " +
-          format(payment.amount) +
-          (!customerView&&payment.reference ? "  " + payment.reference : ""),
-      ),
-    );
-  for (const refund of sale.refunds)
-    document.text(
-      "Refund  " + format(refund.net + refund.tax) + (!customerView&&refund.reason?"  "+refund.reason:""),
-    );
-  document.moveDown().text(sale.invoice.footer || "");
-  document.end();
+  const document=documentFor(stream);
+  const format=value=>amount(value,sale.invoice.currency);
+  const refunded=sale.refunds.reduce((total,refund)=>total+refund.net+refund.tax,0);
+  const status=refunded>0 ? (refunded>=sale.total?'REFUNDED':'PARTIAL REFUND')
+    : payments.some(row=>row.method==='credit'&&row.type==='sale')?'CREDIT RECORDED':'PAID';
+  header(document,{store:sale.invoice.name,contacts:[sale.invoice.address,sale.invoice.phone,
+    sale.invoice.taxEnabled&&sale.invoice.taxId&&'GSTIN '+sale.invoice.taxId].filter(Boolean).join(' | '),
+    title:sale.invoice.taxEnabled?'Tax Invoice':'Sales Invoice',badge:status});
+  const buyer=sale.buyer?.name&&(sale.buyer.name+(sale.buyer.mobile?' | ******'+sale.buyer.mobile.slice(-4):''));
+  details(document,{referenceLabel:'INVOICE NUMBER',reference:sale.number,created:date(sale.createdAt,zone),buyer});
+  lineTable(document,sale.items.map(item=>{
+    const unit=item.sellingPrice??item.unitPrice;
+    const savings=Math.max(item.customerSavings||0,item.discount||0);
+    return {name:[item.name,item.variant].filter(Boolean).join(' / '),quantity:item.quantity/1000+(item.unit?' '+item.unit:''),
+      unitPrice:format(unit),amount:format(item.net+item.tax),
+      notes:[item.originalUnit>unit&&'MRP '+format(item.originalUnit),savings>0&&'Discount '+format(savings),
+        sale.invoice.taxEnabled&&'GST '+format(item.tax)].filter(Boolean).join(' | ')};
+  }));
+  const discount=sale.items.reduce((sum,item)=>sum+Math.max(item.customerSavings||0,item.discount||0),0);
+  const rows=[['Before discounts',format(sale.net+discount)],['Discounts and savings',format(discount)]];
+  if(sale.invoice.taxEnabled)rows.push(['GST',format(sale.tax)]);
+  totals(document,rows,'Invoice total',format(sale.total));
+  for(const payment of payments.filter(row=>row.type==='sale')){
+    note(document,'Recorded '+payment.method.toUpperCase()+'  '+format(payment.amount)
+      +(!customerView&&payment.reference?' | '+payment.reference:''));
+  }
+  for(const refund of sale.refunds){
+    note(document,'Refund  '+format(refund.net+refund.tax)+(!customerView&&refund.reason?' | '+refund.reason:''));
+  }
+  if(sale.invoice.footer)note(document,sale.invoice.footer);
+  finish(document,'Invoice '+sale.number);
 }
 export function renderReport(res, data, settings) {
   const document = openReport(res, "smartmart-report");

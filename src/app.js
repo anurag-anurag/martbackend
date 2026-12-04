@@ -33,6 +33,7 @@ export function createApp(config) {
   app.disable('x-powered-by');
   app.set('trust proxy',config.TRUST_PROXY);
   app.set('zone',config.STORE_TIMEZONE);
+  app.set('storeOrigins',config.origins);
   app.set('uploads',uploadDir);
   app.set('media',media);
   app.set('generation',configuredEngine(config));
