@@ -1,5 +1,6 @@
 import { ProductPhoto } from './product-photo.js';
 import { GenerationJob } from './generation-job.js';
+import { Counter } from './counter.js';
 import { Role } from './role.js';
 import { User } from './user.js';
 import { Session } from './session.js';
@@ -38,6 +39,7 @@ export * from './notification.js';
 export * from './audit-log.js';
 export * from './store-settings.js';
 export * from './bootstrap.js';
+export * from './counter.js';
 
 export const allModels = [
   Role,
@@ -60,4 +62,5 @@ export const allModels = [
   Bootstrap,
   ProductPhoto,
   GenerationJob,
+  Counter,
 ];

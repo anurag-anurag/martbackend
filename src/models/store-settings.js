@@ -21,6 +21,7 @@ export const StoreSettings = model("StoreSettings", {
   notificationDefaults:{type:Schema.Types.Mixed,default:undefined},
   branding:{type:Schema.Types.Mixed,default:undefined},
   whatsappBilling:{type:embedded({mode:String,automatic:Boolean,pdf:Boolean,retry:Boolean,english:String,hindi:String}),default:undefined},
+  unitPricing:{type:embedded({multiUnitSelling:Boolean,autoPackConversion:Boolean,autoQuantityOffers:Boolean,showPackSavings:Boolean,showOfferSuggestions:Boolean,customerUnitSelection:Boolean}),default:undefined},
   requestRevision:{type:Number,default:0},
   kioskMinutes: integer({ default: 5, min: 1, max: 30 }),
   lowStockDefault: integer({ default: 5000 }),

@@ -1,11 +1,13 @@
 import {indianMobile,maskedMobile} from '../Shared/shopping.mjs';
-import {priceLine} from '../Shared/pricing.mjs';
+import {priceLine, packMetrics, offerHint} from '../Shared/pricing.mjs';
 import {feedbackOf,isQuiet} from '../Shared/feedback.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { getConfig } from '../src/config.js';
 import { internationalMobile,whatsappChatLink } from '../Shared/whatsapp.mjs';
 import { dateKey,escapeRegex,lineCost,lineTotals,localDayStart,prorate,share,summary,windowOf } from '../src/domain.js';
+import { formatSku, parseSgsSequence } from '../src/services/sku.js';
+import { splitSpeechChunks } from '../src/services/speech.js';
 
 test('line amounts round to integer paise and GST follows discounts',() => {
   assert.deepEqual(lineTotals(19999,1500,1250,500),{gross:29999,discount:3750,net:26249,tax:1312,total:27561});
@@ -96,4 +98,91 @@ test('WhatsApp conversation links validate the recipient and preserve encoded in
   assert.equal(target.origin,'https://wa.me');
   assert.equal(target.pathname,'/919876543210');
   assert.equal(target.searchParams.get('text'),draft);
+});
+
+test('SKU formatter uses minimum three-digit padding and expands naturally past 999',()=>{
+  assert.equal(formatSku(1),'SGS-001');
+  assert.equal(formatSku(2),'SGS-002');
+  assert.equal(formatSku(10),'SGS-010');
+  assert.equal(formatSku(100),'SGS-100');
+  assert.equal(formatSku(999),'SGS-999');
+  assert.equal(formatSku(1000),'SGS-1000');
+  assert.equal(formatSku(12345),'SGS-12345');
+  assert.throws(()=>formatSku(0),/positive integer/);
+  assert.throws(()=>formatSku(-5),/positive integer/);
+  assert.equal(parseSgsSequence('SGS-001'),1);
+  assert.equal(parseSgsSequence('sgs-1000'),1000);
+  assert.equal(parseSgsSequence('DEMO-001'),0);
+  assert.equal(parseSgsSequence('SGS-001-A'),0);
+});
+
+test('multi-unit pack metrics, automatic pack conversion, and exact DP quantity offer pricing',()=>{
+  const shampoo={
+    unit:'piece',
+    pricingMode:'selling',
+    price:200,
+    purchasePrice:120,
+    multiUnitEnabled:true,
+    autoPackPricing:true,
+    sellingUnits:[
+      {key:'mala',name:'Mala',conversion:16000,price:2500,purchasePrice:1600,autoConvert:true,active:true},
+    ],
+  };
+  const metrics=packMetrics(200,120,shampoo.sellingUnits[0]);
+  assert.equal(metrics.normalValue,3200);
+  assert.equal(metrics.packPrice,2500);
+  assert.equal(metrics.savings,700);
+  assert.equal(metrics.effectiveUnitPrice,156.25);
+  assert.equal(metrics.discountPercent,21.88);
+  assert.equal(metrics.grossProfit,900);
+
+  const malaQuote=priceLine(shampoo,'',1000,0,0,'2026-12-06',{sellUnit:'mala',unitQuantity:1000});
+  assert.equal(malaQuote.net,2500);
+  assert.equal(malaQuote.original,3200);
+  assert.equal(malaQuote.savings,700);
+  assert.equal(malaQuote.baseQuantity,16000);
+
+  for(const [pieces,expected] of [[1,200],[5,1000],[16,2500],[17,2700],[32,5000],[33,5200]]){
+    assert.equal(priceLine(shampoo,'',pieces*1000,0,0,'2026-12-06').net,expected);
+  }
+  const withoutAuto={...shampoo,autoPackPricing:false};
+  assert.equal(priceLine(withoutAuto,'',16000,0,0,'2026-12-06').net,3200);
+
+  const bundleProduct={
+    unit:'piece',
+    pricingMode:'selling',
+    price:1000,
+    quantityOffersEnabled:true,
+    quantityRules:[
+      {key:'buy2',unitKey:'',minQuantity:2000,offerType:'bundle-total',value:1600,repeatable:true,active:true},
+    ],
+  };
+  for(const [q,expected] of [[1,1000],[2,1600],[3,2600],[4,3200],[5,4200],[6,4800]]){
+    assert.equal(priceLine(bundleProduct,'',q*1000,0,0,'2026-12-06').net,expected);
+  }
+
+  const nonGreedyProduct={
+    unit:'piece',
+    pricingMode:'selling',
+    price:1000,
+    quantityOffersEnabled:true,
+    quantityRules:[
+      {key:'r3',unitKey:'',minQuantity:3000,offerType:'bundle-total',value:2400,repeatable:true,active:true},
+      {key:'r4',unitKey:'',minQuantity:4000,offerType:'bundle-total',value:3000,repeatable:true,active:true},
+      {key:'off',unitKey:'',minQuantity:2000,offerType:'bundle-total',value:500,repeatable:true,active:false},
+      {key:'expired',unitKey:'',minQuantity:2000,offerType:'bundle-total',value:500,repeatable:true,startDate:'2020-01-01',endDate:'2020-01-10',active:true},
+    ],
+  };
+  assert.equal(priceLine(nonGreedyProduct,'',6000,0,0,'2026-12-06').net,4800);
+  const hint=offerHint(bundleProduct,'',1000,5000,'2026-12-06');
+  assert.equal(hint.targetQty,2);
+  assert.equal(hint.savings,400);
+  assert.equal(offerHint(bundleProduct,'',1000,1000,'2026-12-06'),null);
+});
+
+test('speech chunking splits bilingual Hindi and English text cleanly within TTS bounds',() => {
+  const sample = 'Cetaphil oily skin cleanser 125ml। श्रेणी: चेहरे की देखभाल। बिक्री मूल्य: ₹600। '.repeat(6);
+  const chunks = splitSpeechChunks(sample, 175);
+  assert.ok(chunks.length >= 2);
+  assert.ok(chunks.every((chunk) => chunk.length > 0 && chunk.length <= 175));
 });

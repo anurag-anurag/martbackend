@@ -7,7 +7,7 @@ import { readProfile, writeProfile, readCustomerAccount, updateCustomerAccount }
 
 const profile = z.object({
   favourites:z.array(id).max(100),shoppingList:z.array(id).max(100).optional(),recentlyViewed:z.array(id).max(30),
-  shoppingItems:z.array(z.object({product:id,variant:string(40).default(''),quantity}).strict()).max(100).optional(),
+  shoppingItems:z.array(z.object({product:id,variant:string(40).default(''),sellUnit:string(36).default(''),quantity}).strict()).max(100).optional(),
 }).strict();
 const account = z.object({name:required(),phone:string(30).optional()}).strict();
 async function current(req) {

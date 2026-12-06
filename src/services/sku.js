@@ -1,0 +1,96 @@
+import { Counter, Product } from '../models.js';
+
+export const SKU_COUNTER_KEY = 'product-sku';
+
+export function formatSku(sequence) {
+  if (!Number.isSafeInteger(sequence) || sequence < 1) {
+    throw new Error('SKU sequence must be a positive integer.');
+  }
+  return 'SGS-' + String(sequence).padStart(3, '0');
+}
+
+export function parseSgsSequence(sku) {
+  if (typeof sku !== 'string') return 0;
+  const match = /^SGS-(\d+)$/i.exec(sku.trim());
+  if (!match) return 0;
+  const sequence = Number(match[1]);
+  return Number.isSafeInteger(sequence) && sequence > 0 ? sequence : 0;
+}
+
+async function maxExistingSgsSequence(session) {
+  const query = Product.find({ sku: /^SGS-\d+$/i }).select('sku').lean();
+  if (session) query.session(session);
+  const rows = await query;
+  let max = 0;
+  for (const row of rows) {
+    const sequence = parseSgsSequence(row.sku);
+    if (sequence > max) max = sequence;
+  }
+  return max;
+}
+
+export async function ensureSkuCounter(session) {
+  const maxExisting = await maxExistingSgsSequence(session);
+  const options = { upsert: true, new: true, ...(session && { session }) };
+  try {
+    return await Counter.findOneAndUpdate(
+      { key: SKU_COUNTER_KEY },
+      { $max: { seq: maxExisting }, $setOnInsert: { key: SKU_COUNTER_KEY } },
+      options,
+    ).lean();
+  } catch (error) {
+    if (error?.code === 11000) {
+      return Counter.findOneAndUpdate(
+        { key: SKU_COUNTER_KEY },
+        { $max: { seq: maxExisting } },
+        { new: true, ...(session && { session }) },
+      ).lean();
+    }
+    throw error;
+  }
+}
+
+export async function syncSkuCounterFor(sku, session) {
+  const sequence = parseSgsSequence(sku);
+  if (!sequence) return null;
+  const options = { upsert: true, new: true, ...(session && { session }) };
+  try {
+    return await Counter.findOneAndUpdate(
+      { key: SKU_COUNTER_KEY },
+      { $max: { seq: sequence }, $setOnInsert: { key: SKU_COUNTER_KEY } },
+      options,
+    ).lean();
+  } catch (error) {
+    if (error?.code === 11000) {
+      return Counter.findOneAndUpdate(
+        { key: SKU_COUNTER_KEY },
+        { $max: { seq: sequence } },
+        { new: true, ...(session && { session }) },
+      ).lean();
+    }
+    throw error;
+  }
+}
+
+export async function previewNextSku() {
+  const counter = await ensureSkuCounter();
+  let next = (counter?.seq || 0) + 1;
+  while (await Product.exists({ sku: formatSku(next) })) {
+    next += 1;
+  }
+  return { sku: formatSku(next), sequence: next };
+}
+
+export async function allocateNextSku(session) {
+  for (;;) {
+    const counter = await Counter.findOneAndUpdate(
+      { key: SKU_COUNTER_KEY },
+      { $inc: { seq: 1 } },
+      { new: true, upsert: true, ...(session && { session }) },
+    ).lean();
+    const candidate = formatSku(counter.seq);
+    const existsQuery = Product.exists({ sku: candidate });
+    if (session) existsQuery.session(session);
+    if (!await existsQuery) return candidate;
+  }
+}

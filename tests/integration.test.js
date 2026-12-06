@@ -19,7 +19,8 @@ import { getConfig } from '../src/config.js';
 import { attachLive } from '../src/live.js';
 import { hashPassword } from '../src/auth.js';
 import { createFirstOwner,runOwnerPrompt } from '../src/services/owner-setup.js';
-import { AuditLog,Customer,InventoryMovement,Payment,Product,Sale,ShoppingRequest,StoreSettings,User } from '../src/models.js';
+import { AuditLog,Counter,Customer,InventoryMovement,Payment,Product,Sale,ShoppingRequest,StoreSettings,User } from '../src/models.js';
+import { ensureSkuCounter,previewNextSku } from '../src/services/sku.js';
 
 const base = new URL(process.env.MONGO_TEST_URI || 'mongodb://127.0.0.1:27017/?replicaSet=rs0');
 if (base.protocol !== 'mongodb:' || !['127.0.0.1','localhost'].includes(base.hostname)) throw new Error('Integration tests require loopback MongoDB.');
@@ -135,7 +136,7 @@ test('accounts, catalogue, stock, billing, receipts and reports share a real Mon
     await ownerClient.put('/api/v1/admin/categories/'+child._id).send({name:'Pantry goods',slug:'pantry',parent:category._id}).expect(200);
     await ownerClient.delete('/api/v1/admin/categories/'+child._id).send({}).expect(204);
     assert.ok(!(await request.get('/api/v1/catalog/categories')).body.some(row=>row._id===child._id));
-    const glb=await readFile(new URL('./fixtures/bucket.glb',import.meta.url));
+    const glb=await readFile(new URL('../../Frontend/public/media/models/bucket.glb',import.meta.url));
     const model=await ownerClient.post('/api/v1/admin/uploads/model').attach('model',glb,'bucket.glb').expect(201);
     await request.get(model.body.path).expect(200);
     const external=Buffer.from(JSON.stringify({asset:{version:'2.0'},scenes:[{}],meshes:[{}],buffers:[{uri:'https://example.invalid/model.bin'}]}));
@@ -178,7 +179,7 @@ test('accounts, catalogue, stock, billing, receipts and reports share a real Mon
     const history='/api/v1/admin/3d-jobs?product='+modelProduct._id;
     assert.equal((await ownerClient.get(history)).body.jobs[0].status,'failed');
     await ownerClient.post('/api/v1/admin/3d-jobs/'+job.id+'/retry').send({}).expect(200);
-    app.set('generation',{generate:async({output})=>copyFile(new URL('./fixtures/bucket.glb',import.meta.url),output)});
+    app.set('generation',{generate:async({output})=>copyFile(new URL('../../Frontend/public/media/models/bucket.glb',import.meta.url),output)});
     await workGeneration(app.get('generation'),testUploads);
     assert.equal((await ownerClient.get(history)).body.jobs[0].status,'awaiting-approval');
     assert.equal((await request.get('/api/catalog/products/'+modelProduct._id)).body.modelPath,undefined);
@@ -459,7 +460,7 @@ test('accounts, catalogue, stock, billing, receipts and reports share a real Mon
     const staff=(method,endpoint)=>supertest(setup)[method]('/api/v1/admin'+endpoint).set('Cookie',ownerCookie).set('X-Store-Portal','staff');
     const png=await sharp({create:{width:32,height:24,channels:3,background:'#afa08c'}}).png().toBuffer();
     const photo=(await staff('post','/uploads').attach('image',png,'fixture.png').expect(201)).body;
-    const modelBytes=await readFile(new URL('./fixtures/bucket.glb',import.meta.url));
+    const modelBytes=await readFile(new URL('../../Frontend/public/media/models/bucket.glb',import.meta.url));
     const uploaded=(await staff('post','/uploads/model').attach('model',modelBytes,'fixture.glb').expect(201)).body;
     const second=supertest(createApp(hosted));
     await second.get(photo.path).expect(200).expect('Content-Type','image/webp').expect('Cache-Control',/max-age/);
@@ -479,7 +480,7 @@ test('accounts, catalogue, stock, billing, receipts and reports share a real Mon
     const product=(await staff('post','/products').send({name:'Durable fixture',sku:'GRIDFS-FIXTURE',category:category._id,unit:'piece',price:1000,images:[photo.path]}).expect(201)).body;
     const engine={timeout:6000,generate:async ({inputs,output})=>{
       assert.deepEqual(await readFile(inputs[0]),png);
-      await copyFile(new URL('./fixtures/bucket.glb',import.meta.url),output);
+      await copyFile(new URL('../../Frontend/public/media/models/bucket.glb',import.meta.url),output);
     }};
     setup.set('generation',engine);
     const queued=(await staff('post','/3d-jobs').send({product:product._id,photos:[photo.path]}).expect(202)).body;
@@ -855,4 +856,249 @@ test('mobile sign-in requires an existing number and explicit registration isola
   } finally {
     await StoreSettings.updateOne({key:'store'},{$set:{customerExperience:settings.customerExperience,taxEnabled:settings.taxEnabled}});
   }
+});
+
+test('automatic sequential SGS SKU generation, concurrency, immutability, CSV import/export, and counter persistence', async () => {
+    const skuCategory = (await ownerClient.post('/api/v1/admin/categories').send({ name: 'SKU Test Category', slug: 'sku-test-cat' }).expect(201)).body;
+    const baseProduct = { name: 'SKU Item', category: skuCategory._id, unit: 'piece', price: 1500 };
+
+    const preview1 = (await ownerClient.get('/api/v1/admin/products/next-sku').expect(200)).body;
+    const preview2 = (await ownerClient.get('/api/v1/admin/products/next-sku').expect(200)).body;
+    assert.equal(preview1.sku, 'SGS-001');
+    assert.equal(preview2.sku, 'SGS-001');
+
+    const first = (await ownerClient.post('/api/v1/admin/products').send(baseProduct).expect(201)).body;
+    assert.equal(first.sku, 'SGS-001');
+
+    const second = (await ownerClient.post('/api/v1/admin/products').send({ ...baseProduct, name: 'SKU Item 2', sku: '' }).expect(201)).body;
+    assert.equal(second.sku, 'SGS-002');
+
+    const preview3 = (await ownerClient.get('/api/v1/admin/products/next-sku').expect(200)).body;
+    assert.equal(preview3.sku, 'SGS-003');
+
+    const concurrent = await Promise.all(
+      Array.from({ length: 8 }, (_, index) =>
+        ownerClient.post('/api/v1/admin/products').send({ ...baseProduct, name: 'Concurrent Item ' + index }).expect(201),
+      ),
+    );
+    const concurrentSkus = concurrent.map(response => response.body.sku).sort();
+    assert.equal(new Set(concurrentSkus).size, 8);
+    assert.deepEqual(concurrentSkus, ['SGS-003', 'SGS-004', 'SGS-005', 'SGS-006', 'SGS-007', 'SGS-008', 'SGS-009', 'SGS-010']);
+
+    await ownerClient.put('/api/v1/admin/products/' + first._id).send({ ...baseProduct, name: 'Updated SKU Item' }).expect(200);
+    assert.equal((await Product.findById(first._id)).sku, 'SGS-001');
+
+    await ownerClient.put('/api/v1/admin/products/' + first._id).send({ ...baseProduct, name: 'Tampered SKU Item', sku: 'CUSTOM-999' }).expect(409);
+    assert.equal((await Product.findById(first._id)).sku, 'SGS-001');
+
+    const csvInput = [
+      'name,category,unit,price',
+      `CSV Auto 1,${skuCategory._id},piece,2500`,
+      `CSV Auto 2,${skuCategory._id},packet,3500`,
+    ].join('\n');
+    const imported = (await ownerClient.post('/api/v1/admin/products/import').send({ csv: csvInput }).expect(201)).body;
+    assert.equal(imported.imported, 2);
+    assert.deepEqual(imported.skus, ['SGS-011', 'SGS-012']);
+
+    const mixedCsv = [
+      'sku,name,category,unit,price',
+      `,CSV Blank SKU,${skuCategory._id},piece,4500`,
+      `MANUAL-CSV-1,CSV Manual SKU,${skuCategory._id},piece,5500`,
+    ].join('\n');
+    const mixedImported = (await ownerClient.post('/api/v1/admin/products/import').send({ csv: mixedCsv }).expect(201)).body;
+    assert.deepEqual(mixedImported.skus, ['SGS-013', 'MANUAL-CSV-1']);
+
+    const exportedCsv = (await ownerClient.get('/api/v1/admin/products.csv').expect(200)).text;
+    assert.ok(exportedCsv.includes('SGS-001'));
+    assert.ok(exportedCsv.includes('SGS-013'));
+    assert.ok(exportedCsv.includes('MANUAL-CSV-1'));
+
+    await Counter.updateOne({ key: 'product-sku' }, { $set: { seq: 998 } });
+    const sku999 = (await ownerClient.post('/api/v1/admin/products').send({ ...baseProduct, name: 'Threshold 999' }).expect(201)).body;
+    const sku1000 = (await ownerClient.post('/api/v1/admin/products').send({ ...baseProduct, name: 'Threshold 1000' }).expect(201)).body;
+    assert.equal(sku999.sku, 'SGS-999');
+    assert.equal(sku1000.sku, 'SGS-1000');
+
+    await Product.deleteOne({ _id: sku1000._id });
+    await ensureSkuCounter();
+    assert.equal((await previewNextSku()).sku, 'SGS-1001');
+    const sku1001 = (await ownerClient.post('/api/v1/admin/products').send({ ...baseProduct, name: 'After Restart Check' }).expect(201)).body;
+    assert.equal(sku1001.sku, 'SGS-1001');
+
+    const scanned = (await cashierClient.get('/api/v1/admin/products/scan/SGS-999').expect(200)).body;
+    assert.equal(scanned._id, sku999._id);
+});
+
+test('multi-unit selling, pack conversion, sealed packs, quantity rules, POS scan, checkout, and refunds', async () => {
+  const cat = (await ownerClient.post('/api/v1/admin/categories').send({ name: 'Multi Unit Hair', slug: 'multi-unit-hair' }).expect(201)).body;
+  const shampooPayload = {
+    name: 'Shampoo Multi Pack',
+    category: cat._id,
+    unit: 'piece',
+    pricingMode: 'selling',
+    price: 200,
+    purchasePrice: 120,
+    tax: 500,
+    barcode: '890111100001',
+    multiUnitEnabled: true,
+    autoPackPricing: true,
+    quantityOffersEnabled: true,
+    sellingUnits: [
+      { key: 'mala', name: 'Mala', conversion: 16000, price: 2500, purchasePrice: 1600, barcode: '890111100016', autoConvert: true, active: true },
+      { key: 'box', name: 'Box', conversion: 48000, price: 7000, purchasePrice: 4500, barcode: '890111100048', autoConvert: false, active: true },
+    ],
+    quantityRules: [
+      { key: 'buy2-loose', unitKey: '', minQuantity: 2000, offerType: 'bundle-total', value: 350, repeatable: true, title: '2 pcs for 3.50', active: true },
+    ],
+    opening: {
+      quantity: 5000,
+      packs: [{ unitKey: 'mala', count: 10 }],
+      batch: 'SH-MIX-01',
+    },
+  };
+  const shampoo = (await ownerClient.post('/api/v1/admin/products').send(shampooPayload).expect(201)).body;
+  assert.equal(shampoo.quantity, 165000);
+  assert.match(shampoo.sku, /^SGS-\d{3,}$/);
+
+  const scanPiece = (await cashierClient.get('/api/v1/admin/products/scan/890111100001').expect(200)).body;
+  assert.equal(scanPiece.scannedUnit, '');
+  const scanMala = (await cashierClient.get('/api/v1/admin/products/scan/890111100016').expect(200)).body;
+  assert.equal(scanMala.scannedUnit, 'mala');
+
+  await ownerClient.put('/api/v1/admin/customer-experience').send({ ...experienceDefaults, mode: 'shopping', shoppingBag: true, guestShopping: true }).expect(200);
+  await guestClient.post('/api/v1/catalog/bag/validate').send({
+    items: [
+      { product: shampoo._id, sellUnit: 'mala', quantity: 1000 },
+      { product: shampoo._id, sellUnit: '', quantity: 3000 },
+    ],
+  }).expect(204);
+
+  const reqCreated = (await guestClient.post('/api/v1/catalog/requests').send({
+    contact: { name: 'Multi Buyer' },
+    items: [
+      { product: shampoo._id, sellUnit: 'mala', quantity: 1000 },
+      { product: shampoo._id, sellUnit: '', quantity: 3000 },
+    ],
+  }).expect(201)).body;
+  // 1 Mala (2500 + 125 GST) + 3 Pieces via 2-for-350 + 200 (550 + 28 GST) = 3203
+  assert.equal(reqCreated.estimatedTotal, 3203);
+
+  await ownerClient.put('/api/v1/admin/products/' + shampoo._id).send({
+    ...shampooPayload,
+    price: 300,
+    opening: undefined,
+  }).expect(200);
+  const retrievedChanged = (await cashierClient.post('/api/v1/admin/requests/retrieve').send({ code: reqCreated.code }).expect(200)).body;
+  assert.equal(retrievedChanged.priceChanged, true);
+
+  await ownerClient.put('/api/v1/admin/products/' + shampoo._id).send({
+    ...shampooPayload,
+    price: 200,
+    quantityOffersEnabled: false,
+    opening: undefined,
+  }).expect(200);
+
+  await StoreSettings.updateOne({ key: 'store' }, { $set: { taxEnabled: false } });
+  const mixedSale = (await cashierClient.post('/api/v1/admin/sales').send({
+    key: randomUUID(),
+    items: [
+      { product: shampoo._id, sellUnit: 'mala', quantity: 1000, discount: 0 },
+      { product: shampoo._id, sellUnit: '', quantity: 3000, discount: 0 },
+    ],
+    payments: [{ method: 'cash', amount: 3100 }],
+  }).expect(201)).body;
+  assert.equal(mixedSale.total, 3100);
+  assert.equal(mixedSale.items[0].quantity, 16000);
+  assert.equal(mixedSale.items[0].sellQuantity, 1000);
+  assert.equal(mixedSale.items[0].sellUnitName, 'Mala');
+  assert.equal(mixedSale.items[1].quantity, 3000);
+  assert.equal((await Product.findById(shampoo._id)).quantity, 146000);
+
+  await ownerClient.post('/api/v1/admin/sales/' + mixedSale._id + '/refunds').send({
+    key: randomUUID(),
+    reason: 'Returned 1 Mala',
+    method: 'cash',
+    items: [{ index: 0, quantity: 16000 }],
+  }).expect(201);
+  assert.equal((await Product.findById(shampoo._id)).quantity, 162000);
+
+  const invoicePdf = await ownerClient.get('/api/v1/admin/sales/' + mixedSale._id + '/invoice.pdf').expect(200);
+  assert.match(invoicePdf.headers['content-type'], /^application\/pdf/);
+
+  await ownerClient.post('/api/v1/admin/sales').send({
+    key: randomUUID(),
+    items: [{ product: shampoo._id, sellUnit: 'mala', quantity: 1000 }],
+    payments: [{ method: 'cash', amount: 100 }],
+  }).expect(422);
+
+  const sealed = (await ownerClient.post('/api/v1/admin/products').send({
+    name: 'Sealed Shampoo Pouch',
+    category: cat._id,
+    unit: 'piece',
+    pricingMode: 'selling',
+    price: 200,
+    multiUnitEnabled: true,
+    sealedPackTracking: true,
+    sellingUnits: [{ key: 'mala', name: 'Mala', conversion: 16000, price: 2500, active: true }],
+    opening: { quantity: 20000, batch: 'LOOSE-ONLY' },
+  }).expect(201)).body;
+  await cashierClient.post('/api/v1/admin/sales').send({
+    key: randomUUID(),
+    items: [{ product: sealed._id, sellUnit: 'mala', quantity: 1000 }],
+    payments: [{ method: 'cash', amount: 2500 }],
+  }).expect(409);
+
+  await ownerClient.post('/api/v1/admin/inventory/movement').send({
+    product: sealed._id,
+    sellUnit: 'mala',
+    type: 'stock-in',
+    quantity: 1000,
+    reason: 'Received 1 sealed mala',
+  }).expect(201);
+  assert.equal((await Product.findById(sealed._id)).quantity, 36000);
+
+  const [c1, c2] = await Promise.all([
+    cashierClient.post('/api/v1/admin/sales').send({
+      key: randomUUID(),
+      items: [{ product: sealed._id, sellUnit: 'mala', quantity: 1000 }],
+      payments: [{ method: 'cash', amount: 2500 }],
+    }),
+    cashierClient.post('/api/v1/admin/sales').send({
+      key: randomUUID(),
+      items: [{ product: sealed._id, sellUnit: 'mala', quantity: 1000 }],
+      payments: [{ method: 'cash', amount: 2500 }],
+    }),
+  ]);
+  assert.deepEqual([c1.status, c2.status].sort(), [201, 409]);
+
+  await ownerClient.post('/api/v1/admin/inventory/movement').send({
+    product: sealed._id,
+    sellUnit: 'mala',
+    type: 'stock-in',
+    quantity: 1000,
+    reason: 'Restock 1 sealed mala',
+  }).expect(201);
+  const beforeOpen = (await Product.findById(sealed._id)).quantity;
+  const opened = (await ownerClient.post('/api/v1/admin/inventory/open-pack').send({
+    product: sealed._id,
+    unitKey: 'mala',
+    count: 1,
+  }).expect(201)).body;
+  assert.equal(opened.totalQuantity, beforeOpen);
+  await cashierClient.post('/api/v1/admin/sales').send({
+    key: randomUUID(),
+    items: [{ product: sealed._id, sellUnit: 'mala', quantity: 1000 }],
+    payments: [{ method: 'cash', amount: 2500 }],
+  }).expect(409);
+
+  await ownerClient.put('/api/v1/admin/settings').send({
+    unitPricing: {
+      multiUnitSelling: true,
+      autoPackConversion: true,
+      autoQuantityOffers: true,
+      showPackSavings: true,
+      showOfferSuggestions: true,
+      customerUnitSelection: true,
+    },
+  }).expect(200);
 });

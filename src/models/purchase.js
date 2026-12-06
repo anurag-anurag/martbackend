@@ -3,6 +3,7 @@ import { oid, str, integer, req, embedded, model } from './schema.js';
 const purchaseLine = embedded({
   product: oid("Product", req),
   variant: str(),
+  sellUnit: str(),
   quantity: integer(req),
   unitCost: integer(req),
   batch: str(),

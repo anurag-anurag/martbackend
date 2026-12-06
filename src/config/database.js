@@ -2,6 +2,7 @@ import { setServers } from 'node:dns';
 import mongoose from 'mongoose';
 import { allModels, AuditLog, Role, ROLES, StoreSettings } from '../models.js';
 import { STAFF, SALES, STOCK, MANAGEMENT } from '../auth.js';
+import { ensureSkuCounter } from '../services/sku.js';
 
 export async function connect(config) {
   if (config.MONGODB_URI.startsWith('mongodb+srv:') && config.MONGODB_DNS_SERVERS?.length) {
@@ -33,6 +34,7 @@ export async function connect(config) {
     ...(MANAGEMENT.includes(name) ? ['management'] : []),
     ...(name === 'Owner' ? ['owner'] : []),
   ] } }, { upsert: true })));
+  await ensureSkuCounter();
 }
 export async function databaseReady() {
   if(mongoose.connection.readyState!==1)return false;

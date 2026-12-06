@@ -7,3 +7,4 @@ export const GenerationJob=model('GenerationJob',{
   requestedBy:oid('User'),reviewedBy:oid('User'),leaseToken:str(),leaseUntil:Date,
   cancelRequested:{type:Boolean,default:false},error:str(),attempts:integer(),generatedAt:Date,publishedPath:str(),
 },[[{status:1,createdAt:1}],[{product:1,createdAt:-1}],[{status:1,leaseUntil:1}],[{publishedPath:1,status:1}]]);
+

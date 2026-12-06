@@ -1,4 +1,4 @@
-import { oid, str, integer, req, model } from './schema.js';
+import { oid, str, integer, req, embedded, model } from './schema.js';
 
 export const InventoryBatch = model(
   "InventoryBatch",
@@ -9,6 +9,7 @@ export const InventoryBatch = model(
     manufacturedAt: Date,
     expiresAt: Date,
     quantity: integer(),
+    packs: { type: [embedded({ unitKey: str(req), count: integer() })], default: undefined },
     purchase: oid("Purchase"),
     supplier: oid("Supplier"),
   },

@@ -7,6 +7,7 @@ import { liveWindow,quoteItems,quoteSignature } from './shopping-requests.js';
 import { removeStock } from './stock-movements.js';
 import { internationalMobile } from '../../Shared/whatsapp.mjs';
 import { initialDelivery,whatsappSettings } from './whatsapp.js';
+import { unitPolicyOf } from './settings.js';
 
 export const totalsOf = items => Object.fromEntries(['gross','discount','net','tax','cost'].map(key => [key, items.reduce((total,item) => total + item[key], 0)]));
 
@@ -19,10 +20,11 @@ export async function checkout(data, user, zone, whatsappReady=false) {
       return { document: existing, created: false };
     }
     const settings = await StoreSettings.findOne({ key: 'store' }).session(session);
+    const unitPolicy = unitPolicyOf(settings);
     const request = data.request && await ShoppingRequest.findOne({ _id: data.request, status:{$in:liveRequestStates},...liveWindow() }).select('+billDevice').session(session);
     requireThat(!data.request || request, 409, 'Shopping request has expired, been cancelled, or already billed.');
     if(request?.pricingFingerprint){
-      const current=quoteSignature(await quoteItems(request.items.map(item=>item.toObject()),settings.taxEnabled,{session,zone}));
+      const current=quoteSignature(await quoteItems(request.items.map(item=>item.toObject()),settings.taxEnabled,{session,zone,policy:unitPolicy}));
       requireThat((data.quote??request.pricingFingerprint)===current,409,'Request prices changed. Review the current quote before completing the sale.');
     }
     requireThat(!request?.customer||!data.customer||String(request.customer)===data.customer,409,'This request belongs to a different customer.');
@@ -45,10 +47,12 @@ export async function checkout(data, user, zone, whatsappReady=false) {
       const product = await Product.findOne({ _id: line.product, status: 'active' }).session(session);
       requireThat(product, 422, 'A selected product is no longer active.');
       const taxRate = settings.taxEnabled ? product.tax : 0;
-      const totals=priceLine(product,line.variant,line.quantity,taxRate,line.discount,day);
-      const { cost, allocations } = await removeStock(product, line, { session, type: 'sale', actor: user, reference: number });
+      const sellUnit = line.sellUnit || '';
+      const totals=priceLine(product,line.variant,line.quantity,taxRate,line.discount,day,{sellUnit,unitQuantity:line.quantity,policy:unitPolicy});
+      const { cost, allocations, sealedPack } = await removeStock(product, { ...line, sellUnit: totals.sellUnit, quantity: totals.sellQuantity }, { session, type: 'sale', actor: user, reference: number });
       items.push({ product: product.id, category: product.category, name: product.name, sku: product.sku, variant: line.variant, unit: product.unit,
-        quantity: line.quantity, unitPrice:totals.unitPrice, sellingPrice:totals.sellingPrice, originalUnit:totals.originalUnit, customerSavings:totals.savings, taxRate, gross: totals.gross, discount: totals.discount, net: totals.net, tax: totals.tax, cost, allocations });
+        sellUnit: totals.sellUnit, sellUnitName: totals.sellUnitName, sellQuantity: totals.sellQuantity, conversion: totals.conversion, appliedOffer: totals.appliedOffer, sealedPack,
+        quantity: totals.baseQuantity, unitPrice:totals.unitPrice, sellingPrice:totals.sellingPrice, originalUnit:totals.originalUnit, customerSavings:totals.savings, taxRate, gross: totals.gross, discount: totals.discount, net: totals.net, tax: totals.tax, cost, allocations });
     }
     const totals = totalsOf(items);
     const total = totals.net + totals.tax;

@@ -8,13 +8,20 @@ export const ROLES = [
 
 export const UNITS = [
   "piece",
+  "sachet",
+  "mala",
+  "strip",
   "packet",
-  "kilogram",
-  "gram",
-  "litre",
-  "millilitre",
-  "box",
+  "pair",
   "dozen",
+  "box",
+  "carton",
+  "bundle",
+  "bottle",
+  "gram",
+  "kilogram",
+  "millilitre",
+  "litre",
 ];
 
 export const PAYMENT_METHODS = ["cash", "upi", "card", "credit"];
@@ -30,4 +37,5 @@ export const MOVEMENTS = [
   "customer-return",
   "supplier-return",
   "opening",
+  "pack-open",
 ];

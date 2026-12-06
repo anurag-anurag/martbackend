@@ -7,3 +7,4 @@ export function isQuiet({quietStart,quietEnd},date=new Date()) {
   const current=String(date.getHours()).padStart(2,'0')+':'+String(date.getMinutes()).padStart(2,'0');
   return quietStart<quietEnd?current>=quietStart&&current<quietEnd:current>=quietStart||current<quietEnd;
 }
+

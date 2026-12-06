@@ -1,7 +1,7 @@
 import { Payment,Product,Purchase,Supplier } from '../models.js';
 import { audit,transaction } from '../db.js';
 import { lineCost,requireThat } from '../domain.js';
-import { addStock,validateUnit } from './stock-movements.js';
+import { addStock,resolveLineUnit } from './stock-movements.js';
 import { document } from '../utils/record.js';
 
 export async function receive(purchase, user, session) {
@@ -20,7 +20,9 @@ export async function createPurchaseRecord(data,receiveNow,actor) {
   return transaction(async session => {
     const supplier = await document(Supplier, data.supplier, session, 'Supplier');
     requireThat(supplier.active, 422, 'Supplier is inactive.');
-    for (const line of data.lines) validateUnit(await document(Product, line.product, session, 'Product'), line.quantity, line.variant);
+    for (const line of data.lines) {
+      resolveLineUnit(await document(Product, line.product, session, 'Product'), line);
+    }
     const total = data.lines.reduce((sum,line) => sum + lineCost(line.unitCost, line.quantity), 0);
     const [purchase] = await Purchase.create([{ ...data, total, actor: actor }], { session });
     await audit(actor, 'create', 'purchase', purchase.id, {}, session);

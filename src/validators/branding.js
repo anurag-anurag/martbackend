@@ -21,3 +21,4 @@ export const brandingSchema=z.object({
 }).strict().superRefine((value,ctx)=>{
   if(value.whatsapp&&value.whatsapp.replace(/\D/g,'').length<8)ctx.addIssue({code:'custom',path:['whatsapp'],message:'Enter the number with its country code.'});
 });
+

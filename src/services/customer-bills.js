@@ -34,12 +34,12 @@ export function requestDocument(row) {
   return {code:row.code,createdAt:row.createdAt,currency:row.currency||'INR',
     status:liveRequestStates.includes(row.status)&&requestDeadline(row)<=new Date()?'expired':requestedState(row.status),
     estimatedTotal:row.estimatedTotal,items:row.items.map(item=>({
-      name:item.name,quantity:item.quantity,unitPrice:item.quotedUnit,total:item.quotedTotal,
+      name:item.name,sellUnit:item.sellUnit,sellUnitName:item.sellUnitName,sellQuantity:item.sellQuantity,conversion:item.conversion,appliedOffer:item.appliedOffer,quantity:item.quantity,unitPrice:item.quotedUnit,total:item.quotedTotal,
     }))};
 }
 
 const listFields='number createdAt invoice.currency items.quantity total refunds.net refunds.tax';
-const detailsFields='number createdAt invoice items.name items.variant items.unit items.quantity items.sellingPrice items.unitPrice items.originalUnit items.discount items.customerSavings items.net items.tax net tax total buyer.name refunds.net refunds.tax';
+const detailsFields='number createdAt invoice items.name items.variant items.unit items.sellUnit items.sellUnitName items.sellQuantity items.conversion items.appliedOffer items.quantity items.sellingPrice items.unitPrice items.originalUnit items.discount items.customerSavings items.net items.tax net tax total buyer.name refunds.net refunds.tax';
 export function customerBill(sale,payments,details=false) {
   const refunded=(sale.refunds||[]).reduce((sum,row)=>sum+row.net+row.tax,0);
   const credit=(payments||[]).filter(row=>row.type==='sale'&&row.method==='credit').reduce((sum,row)=>sum+row.amount,0);
@@ -47,7 +47,7 @@ export function customerBill(sale,payments,details=false) {
   return {_id:sale._id,number:sale.number,createdAt:sale.createdAt,currency:sale.invoice?.currency||'INR',
     count:sale.items.length,total:sale.total,refunded,status,...(details&&{
       store:sale.invoice?.name,
-      items:sale.items.map(row=>({name:row.name,variant:row.variant,unit:row.unit,quantity:row.quantity,
+      items:sale.items.map(row=>({name:row.name,variant:row.variant,unit:row.unit,sellUnit:row.sellUnit,sellUnitName:row.sellUnitName,sellQuantity:row.sellQuantity,conversion:row.conversion,appliedOffer:row.appliedOffer,quantity:row.quantity,
         unitPrice:row.sellingPrice??row.unitPrice,discount:Math.max(row.discount||0,row.customerSavings||0),tax:row.tax,total:row.net+row.tax})),
       payments:payments.filter(row=>row.type==='sale').map(row=>({method:row.method,amount:row.amount})),
     })};

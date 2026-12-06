@@ -1,11 +1,36 @@
 import { oid, str, integer, req, embedded, model } from './schema.js';
-import { UNITS } from '../constants/retail.js';
 
 export const ProductVariant = embedded({
   key: str(req),
   name: str(req),
   barcode: str(),
   price: integer({ default: undefined }),
+});
+
+export const SellingUnit = embedded({
+  key: str(req),
+  name: str(req),
+  nameHi: str(),
+  conversion: integer({ ...req, min: 1 }),
+  price: integer(req),
+  mrp: integer({ default: undefined }),
+  purchasePrice: integer({ default: undefined }),
+  barcode: str(),
+  autoConvert: { type: Boolean, default: true },
+  active: { type: Boolean, default: true },
+});
+
+export const QuantityRule = embedded({
+  key: str(req),
+  unitKey: str({ default: "" }),
+  minQuantity: integer({ ...req, min: 1 }),
+  offerType: str({ enum: ["bundle-total", "per-unit", "percent"], default: "bundle-total" }),
+  value: integer(req),
+  repeatable: { type: Boolean, default: true },
+  title: str(),
+  startDate: str(),
+  endDate: str(),
+  active: { type: Boolean, default: true },
 });
 
 export const Product = model(
@@ -27,7 +52,14 @@ export const Product = model(
     modelPath: str(),
     modelIllustrative: { type:Boolean,default:false },
     spinImages: [String],
-    unit: str({ ...req, enum: UNITS }),
+    unit: str(req),
+    multiUnitEnabled: { type: Boolean, default: false },
+    autoPackPricing: { type: Boolean, default: false },
+    quantityOffersEnabled: { type: Boolean, default: false },
+    sealedPackTracking: { type: Boolean, default: false },
+    sellingUnits: [SellingUnit],
+    quantityRules: [QuantityRule],
+    unitSettings: { type: embedded({ showPackSavings: Boolean, showOfferSuggestions: Boolean, customerUnitSelection: Boolean }), default: undefined },
     purchasePrice: integer(),
     price: integer(req),
     mrp: integer(),

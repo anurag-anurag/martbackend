@@ -3,7 +3,7 @@ import { reportFailure } from '../utils/operational-log.js';
 import { publicId } from '../domain.js';
 import { notify } from '../notifications.js';
 import * as v from '../validation.js';
-import { afterStock } from '../services/stock-movements.js';
+import { afterStock, openPackStock } from '../services/stock-movements.js';
 import { readInventory,recordMovement } from '../services/inventory.js';
 
 export const listInventory=async (req,res)=>{
@@ -18,5 +18,11 @@ export const addMovement=async (req,res)=>{
     key: 'adjustment:' + publicId(), kind: 'stock-adjustment', title: 'Large stock adjustment',
     message: line.quantity / 1000 + ' units · ' + line.reason, roles: STOCK, severity: 'warning',
   }).catch(reportFailure('inventory notifications'));
+  res.status(201).json(result);
+};
+export const openPack=async (req,res)=>{
+  const data=v.validate(v.openPack,req.body);
+  const result=await openPackStock(data,req.user.id);
+  await afterStock(req,[data.product]);
   res.status(201).json(result);
 };

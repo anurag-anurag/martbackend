@@ -10,6 +10,7 @@ import { liveRequestStates,requestedState } from '../constants/experience.js';
 import { publicCategories } from './categories.js';
 import { experienceOf } from './experience.js';
 import { augment } from './products.js';
+import { unitPolicyOf } from './settings.js';
 import { validateUnit } from './stock-movements.js';
 
 const legacyAge=24*60*60000;
@@ -26,27 +27,40 @@ export async function expireRequests() {
 function groupItems(items) {
   const grouped=new Map();
   for(const item of items) {
-    const key=item.product+':'+item.variant;
+    const key=item.product+':'+(item.variant||'')+':'+(item.sellUnit||'');
     const previous=grouped.get(key);
-    grouped.set(key,{...item,quantity:item.quantity+(previous?.quantity || 0)});
+    grouped.set(key,{...item,sellUnit:item.sellUnit||'',quantity:item.quantity+(previous?.quantity || 0)});
   }
   return [...grouped.values()];
 }
 export function quoteSignature(items) {
-  return fingerprint(items.map(item=>[String(item.product),item.variant||'',item.unitPrice,item.sellingPrice,item.originalUnit,item.total,item.tax]).sort((a,b)=>String(a[0]+a[1]).localeCompare(String(b[0]+b[1]))));
+  return fingerprint(items.map(item=>[String(item.product),item.variant||'',item.sellUnit||'',item.sellQuantity??item.quantity,item.quantity,item.unitPrice,item.sellingPrice,item.originalUnit,item.total,item.tax]).sort((a,b)=>String(a[0]+a[1]+a[2]).localeCompare(String(b[0]+b[1]+b[2]))));
 }
-export async function quoteItems(items,taxEnabled,{session,zone}={}) {
-  const rows=await Product.find({_id:{$in:items.map(item=>item.product)},status:'active'}).select('name price tax mrp discount pricingMode offerTitle offerStart offerEnd unit variants category subcategory').session(session||null).lean();
+export async function quoteItems(items,taxEnabled,{session,zone,policy}={}) {
+  const rows=await Product.find({_id:{$in:items.map(item=>item.product)},status:'active'}).select('name price tax mrp discount pricingMode offerTitle offerStart offerEnd unit variants multiUnitEnabled autoPackPricing quantityOffersEnabled sealedPackTracking sellingUnits quantityRules unitSettings category subcategory').session(session||null).lean();
   const byId=new Map((await augment(rows)).map(row=>[String(row._id),row]));
+  const unitPolicy=policy||unitPolicyOf(await StoreSettings.findOne({key:'store'}).session(session||null).lean());
   const day=retailDay(new Date(),zone);
   return items.map(item=>{
     const product=byId.get(String(item.product));
     const variant=product?.variants?.find(row=>row.key===item.variant);
-    const available=product?.stock?.[item.variant || 'base'] || 0;
-    const valid=!!product && (!item.variant || !!variant);
-    const quoted=valid?priceLine(product,item.variant,item.quantity,taxEnabled?product.tax:0,0,day):null;
-    return {...item,...quoted,product:String(item.product),name:product?.name || item.name || 'Unavailable product',
-      available,unitPrice:quoted?.unitPrice??null,total:quoted?.total??null,active:valid,itemProduct:product,
+    const sellUnit=item.sellUnit||'';
+    const sellQuantity=item.sellQuantity??item.quantity;
+    const validSellUnit=!sellUnit||(unitPolicy.multiUnitSelling!==false&&product?.multiUnitEnabled===true&&product?.sellingUnits?.some(u=>u.key===sellUnit&&u.active!==false));
+    const valid=!!product && (!item.variant || !!variant) && validSellUnit;
+    const quoted=valid?priceLine(product,item.variant,sellQuantity,taxEnabled?product.tax:0,0,day,{sellUnit,unitQuantity:sellQuantity,policy:unitPolicy}):null;
+    const variantKey=item.variant||'base';
+    const baseAvailable=product?.stock?.[variantKey]||0;
+    let available=baseAvailable;
+    if(valid&&product.sealedPackTracking){
+      const packInfo=product.packStock?.[variantKey];
+      available=sellUnit?(packInfo?.packs?.[sellUnit]||0)*1000:(packInfo?.loose||0);
+    }else if(valid&&quoted?.conversion&&quoted.conversion!==1000){
+      available=Math.floor((baseAvailable*1000)/quoted.conversion);
+    }
+    return {...item,...quoted,sellUnit:quoted?.sellUnit??sellUnit,sellUnitName:quoted?.sellUnitName,sellQuantity:quoted?.sellQuantity??sellQuantity,
+      quantity:quoted?.baseQuantity??item.quantity,product:String(item.product),name:product?.name || item.name || 'Unavailable product',
+      available,baseAvailable,unitPrice:quoted?.unitPrice??null,total:quoted?.total??null,active:valid,itemProduct:product,
     };
   });
 }
@@ -65,12 +79,16 @@ function requestContact(contact,customer,policy) {
 }
 async function checkedQuote(grouped,store,session,zone) {
   const categories=new Set((await publicCategories()).map(row=>String(row._id)));
-  const quote=await quoteItems(grouped,store.taxEnabled,{session,zone});
+  const quote=await quoteItems(grouped,store.taxEnabled,{session,zone,policy:unitPolicyOf(store)});
+  const baseRequested=new Map();
   for(const item of quote) {
     const product=item.itemProduct;
     requireThat(item.active && categories.has(String(product.category)) && (!product.subcategory || categories.has(String(product.subcategory))),404,'An item is no longer in the catalogue.');
-    validateUnit(product,item.quantity,item.variant);
-    requireThat(item.available>=item.quantity,409,item.name+' no longer has enough stock.');
+    validateUnit(product,item.sellQuantity,item.variant,item.sellUnit||'');
+    requireThat(item.available>=item.sellQuantity,409,item.name+' no longer has enough stock.');
+    const key=item.product+':'+(item.variant||'');
+    baseRequested.set(key,(baseRequested.get(key)||0)+item.quantity);
+    requireThat(item.baseAvailable>=baseRequested.get(key),409,item.name+' no longer has enough stock.');
   }
   return quote;
 }
@@ -94,7 +112,7 @@ export async function createShoppingRequest({items,contact},user,zone,shoppingCo
     const [request]=await ShoppingRequest.create([{code:randomBytes(12).toString('hex').toUpperCase(),status:'pending',customer:customer?._id,contact:identity,
       billDevice:shoppingContact?.billDevice,
       accessDigest:requestAccessDigest(access),accessExpiresAt:new Date(Date.now()+24*60*60000),qrIssued:policy.qrCheckout,
-      items:quote.map(({product,variant,quantity,name,sellingPrice,total,discount,savings,originalUnit})=>({product,variant,quantity,name,quotedUnit:sellingPrice,quotedTotal:total,quotedDiscount:discount,quotedSavings:savings,quotedMrp:originalUnit})),
+      items:quote.map(({product,variant,sellUnit,sellUnitName,sellQuantity,conversion,appliedOffer,quantity,name,sellingPrice,total,discount,savings,originalUnit})=>({product,variant,sellUnit,sellUnitName,sellQuantity,conversion,appliedOffer,quantity,name,quotedUnit:sellingPrice,quotedTotal:total,quotedDiscount:discount,quotedSavings:savings,quotedMrp:originalUnit})),
       expiresAt:new Date(Date.now()+policy.requestExpirationMinutes*60000),
       estimatedTotal:quote.reduce((sum,item)=>sum+item.total,0),pricingFingerprint:quoteSignature(quote),
       originalTotal:quote.reduce((sum,item)=>sum+item.original,0),totalSavings:quote.reduce((sum,item)=>sum+item.savings,0),currency:store.currency,

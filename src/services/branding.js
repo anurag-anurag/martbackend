@@ -20,3 +20,4 @@ export async function saveBranding(actor,settings) {
     return brandingOf(row);
   });
 }
+

@@ -6,3 +6,4 @@ const fields={enabled:z.boolean().optional(),sound:z.boolean(),vibration:z.boole
   quietStart:clock,quietEnd:clock,critical:z.boolean(),profiles:z.partialRecord(z.enum(profiles),z.boolean()),muted:z.array(z.enum(noticeKinds)).max(noticeKinds.length)};
 export const personalFeedback=z.object(fields).omit({desktopAllowed:true}).partial().strict();
 export const storeFeedback=z.object(fields).strict();
+

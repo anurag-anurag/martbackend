@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { allow, MANAGEMENT, STOCK } from '../auth.js';
-import { listInventory, addMovement } from '../controllers/inventory.js';
+import { listInventory, addMovement, openPack } from '../controllers/inventory.js';
 import { listSuppliers, createSupplier, updateSupplier } from '../controllers/suppliers.js';
 import { listPurchases, createPurchase, changePurchaseStatus, listPurchasePayments, recordPurchasePayment } from '../controllers/purchases.js';
 
@@ -8,6 +8,7 @@ export const inventory = Router();
 
 inventory.get('/admin/inventory', allow(...STOCK), listInventory);
 inventory.post('/admin/inventory/movement', allow(...STOCK), addMovement);
+inventory.post('/admin/inventory/open-pack', allow(...STOCK), openPack);
 inventory.get('/admin/suppliers', allow(...STOCK), listSuppliers);
 inventory.post('/admin/suppliers', allow(...STOCK), createSupplier);
 inventory.put('/admin/suppliers/:id', allow(...STOCK), updateSupplier);

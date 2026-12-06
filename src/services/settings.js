@@ -5,6 +5,20 @@ import { requireThat } from '../domain.js';
 import { brandingOf } from './branding.js';
 import { experienceOf } from './experience.js';
 
+export const unitPricingDefaults = Object.freeze({
+  multiUnitSelling: true,
+  autoPackConversion: true,
+  autoQuantityOffers: true,
+  showPackSavings: true,
+  showOfferSuggestions: true,
+  customerUnitSelection: true,
+});
+
+export function unitPolicyOf(row) {
+  const current = row?.unitPricing?.toObject?.() || row?.unitPricing;
+  return { ...unitPricingDefaults, ...current };
+}
+
 export async function storeSettings() {
   return StoreSettings.findOne({key:'store'}).lean();
 }
@@ -12,8 +26,9 @@ export async function publicStoreSettings() {
   const row=await storeSettings();
   const {name,logo,address,phone,currency,demo,taxEnabled}=row;
   const experience=experienceOf(row);
+  const unitPricing=unitPolicyOf(row);
   const branding={...brandingOf(row),taglineConfigured:typeof row.branding?.tagline==='string'};
-  return {name,logo,address,phone,currency,demo,taxEnabled,theme:experience.theme,locale:experience.language,kioskMinutes:experience.inactivityMinutes,branding,notificationDefaults:row.notificationDefaults,experience};
+  return {name,logo,address,phone,currency,demo,taxEnabled,theme:experience.theme,locale:experience.language,kioskMinutes:experience.inactivityMinutes,branding,notificationDefaults:row.notificationDefaults,experience,unitPricing};
 }
 export async function updateSettings(actor,data) {
   return transaction(async session => {

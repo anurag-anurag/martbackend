@@ -19,7 +19,7 @@ export const Customer = model(
     createdBy: oid("User"),
     favourites: [oid("Product")],
     shoppingList: [oid("Product")],
-    shoppingItems: [embedded({product:oid("Product",req),variant:str({default:""}),quantity:integer({min:1})})],
+    shoppingItems: [embedded({product:oid("Product",req),variant:str({default:""}),sellUnit:str({default:""}),quantity:integer({min:1})})],
     recentlyViewed: [oid("Product")],
   },
   [[{ name: 1 }], [{ status: 1, name: 1, _id: 1 }]],

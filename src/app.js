@@ -2,6 +2,7 @@ import express from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { databaseReady } from './config/database.js';
@@ -26,6 +27,7 @@ import { registerWhatsappWebhook,whatsappRoutes } from './routes/whatsapp.js';
 import { csvAndJsonPolicy,handleError,limit,requestLog } from './middlewares/http.js';
 
 const defaultUploadDir = fileURLToPath(new URL('../uploads/', import.meta.url));
+const frontend = fileURLToPath(new URL('../../Frontend/dist/', import.meta.url));
 export function createApp(config) {
   const app = express();
   const uploadDir = config.UPLOAD_DIR ? path.resolve(config.UPLOAD_DIR) : defaultUploadDir;
@@ -81,7 +83,14 @@ export function createApp(config) {
   api.use((_req,res) => res.status(404).json({ message:'API route not found.' }));
   app.use('/api/v1',api);
   app.use('/api',api);
-  app.get('/',(_req,res) => res.json({ service: 'SmartMart 360 API', health: '/api/v1/health' }));
+  app.use('/assets',express.static(path.join(frontend,'assets'),{dotfiles:'deny',index:false,redirect:false,maxAge:'1y',immutable:true}));
+  app.use(express.static(frontend,{dotfiles:'deny',index:false,redirect:false,setHeaders:(res,file)=>{
+    if(path.basename(file)==='index.html')res.setHeader('Cache-Control','no-cache');
+  }}));
+  app.get('/{*path}',(req,res) => {
+    if (!existsSync(path.join(frontend,'index.html')) || path.extname(req.path)) return res.status(404).send('Not found.');
+    res.set('Cache-Control','no-cache').sendFile(path.join(frontend,'index.html'));
+  });
   app.use(handleError);
   return app;
 }

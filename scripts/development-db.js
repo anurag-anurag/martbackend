@@ -71,7 +71,7 @@ try {
     }
     await delay(350);
   }
-  if (!ready) throw new Error('Replica set rs0 did not become writable. See .dev-mongo/mongod.log.');
+  if (!ready) throw new Error('Replica set rs0 did not become writable. See Backend/.dev-mongo/mongod.log.');
   console.log('Development MongoDB replica set is ready at ' + uri + '/smartmart360?replicaSet=rs0');
   if (!stopped) await once(server,'exit');
 } finally {

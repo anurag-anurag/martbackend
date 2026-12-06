@@ -9,6 +9,7 @@ import * as v from '../validation.js';
 import { maybeQueueModel } from '../services/generation-queue.js';
 import { notify,stockAlerts } from '../notifications.js';
 import { activeProductFields, fields, querySchema, ensureProductFields, augment, saveProduct } from '../services/products.js';
+import { allocateNextSku, ensureSkuCounter, previewNextSku, syncSkuCounterFor } from '../services/sku.js';
 import { writeCSV } from '../utils/csv.js';
 import { catalogue,catalogueItem } from '../services/catalogue-view.js';
 
@@ -42,11 +43,17 @@ export const getProduct = async (req,res) => {
   res.json((await augment([row]))[0]);
 };
 
+export const nextProductSku = async (_req,res) => res.json(await previewNextSku());
+
 export const scanProduct = async (req,res) => {
   const code = v.validate(v.required(60), req.params.code);
   const row = await Product.findOne({ status: 'active', $or: [{ scanCodes: code }, { sku: code.toUpperCase() }] }).select(req.user.role === 'Cashier' ? activeProductFields : undefined).lean();
   requireThat(row, 404, 'Barcode or SKU not found.');
-  res.json({ ...(await augment([row]))[0], scannedVariant: row.variants.find(variant => variant.barcode === code)?.key || '' });
+  const scannedVariant = row.variants.find(variant => variant.barcode === code)?.key || '';
+  const scannedUnit = row.multiUnitEnabled
+    ? (row.sellingUnits || []).find(unit => unit.active !== false && unit.barcode === code)?.key || ''
+    : '';
+  res.json({ ...(await augment([row]))[0], scannedVariant, scannedUnit });
 };
 
 export const exportProducts = async (_req,res) => {
@@ -74,23 +81,29 @@ export const importProducts = async (req,res) => {
       for (const key of Object.keys(row)) {
         if (row[key] === '') delete row[key];
         else if (['purchasePrice','price','mrp','discount','tax','threshold'].includes(key)) row[key] = Number(row[key]);
-        else if (['images','variants','spinImages','tags','searchKeywords'].includes(key)) row[key] = JSON.parse(row[key]);
-        else if (['featured','modelIllustrative'].includes(key) && ['true','false'].includes(row[key])) row[key] = row[key] === 'true';
+        else if (['images','variants','sellingUnits','quantityRules','unitSettings','spinImages','tags','searchKeywords'].includes(key)) row[key] = JSON.parse(row[key]);
+        else if (['featured','modelIllustrative','multiUnitEnabled','autoPackPricing','quantityOffersEnabled','sealedPackTracking'].includes(key) && ['true','false'].includes(row[key])) row[key] = row[key] === 'true';
       }
       return v.validate(v.product, row);
     } catch (error) {
       requireThat(false, 400, 'CSV row ' + (i + 2) + ' · ' + error.message);
     }
   });
-  await transaction(async session => {
+  await ensureSkuCounter();
+  const skus = await transaction(async session => {
+    const created = [];
     for (const product of products) {
-      const fields = await ensureProductFields(product, session);
-      await Product.create([fields], { session });
+      const productFields = await ensureProductFields(product, session);
+      if (!productFields.sku) productFields.sku = await allocateNextSku(session);
+      else await syncSkuCounterFor(productFields.sku, session);
+      const [row] = await Product.create([productFields], { session });
+      created.push(row.sku);
     }
     await audit(req.user.id, 'import', 'product', '', { count: products.length }, session);
+    return created;
   });
   req.app.get('io')?.of('/showroom').emit('catalogue:changed');
-  res.status(201).json({ imported: products.length });
+  res.status(201).json({ imported: products.length, skus });
 };
 
 export const bulkProducts = async (req,res) => {
@@ -104,7 +117,7 @@ export const bulkProducts = async (req,res) => {
   res.json({ updated: count });
 };
 
-const newProduct=v.product.safeExtend({opening:z.object({quantity:v.quantity,...v.batchFields}).strict().optional()});
+const newProduct=v.product.safeExtend({opening:z.object({quantity:z.number().int().min(0).max(100_000_000).default(0),sellUnit:v.string(36).default(''),packs:v.packCountSchema,...v.batchFields}).strict().refine(value=>value.quantity>0||(value.packs?.some(p=>p.count>0)),'Opening stock needs a positive quantity.').optional()});
 export const createProduct=async (req,res)=>{
   const {opening,...data}=v.validate(newProduct,req.body);
   const created=await saveProduct(data,null,opening,req.user.id);

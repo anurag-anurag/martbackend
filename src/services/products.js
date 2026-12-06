@@ -4,11 +4,12 @@ import { Category, InventoryBatch, Product, StoreSettings, Supplier } from '../m
 import { audit, transaction } from '../db.js';
 import { requireThat, sellableFilter } from '../domain.js';
 import * as v from '../validation.js';
+import { allocateNextSku, ensureSkuCounter, syncSkuCounterFor } from './sku.js';
 import { addStock } from './stock-movements.js';
 
-export const activeProductFields = 'sku barcode scanCodes name nameHi category subcategory brand description tags searchKeywords images modelPath modelSource modelIllustrative spinImages unit price mrp discount pricingMode offerTitle offerStart offerEnd tax variants status featured sold createdAt';
+export const activeProductFields = 'sku barcode scanCodes name nameHi category subcategory brand description tags searchKeywords images modelPath modelSource modelIllustrative spinImages unit price mrp discount pricingMode offerTitle offerStart offerEnd tax variants multiUnitEnabled autoPackPricing quantityOffersEnabled sealedPackTracking sellingUnits quantityRules unitSettings status featured sold createdAt';
 
-export const fields = ['sku','barcode','name','nameHi','category','subcategory','brand','description','tags','searchKeywords','unit','purchasePrice','price','mrp','discount','pricingMode','offerTitle','offerStart','offerEnd','tax','threshold','supplier','status','featured','images','variants','modelPath','modelIllustrative','spinImages'];
+export const fields = ['sku','barcode','name','nameHi','category','subcategory','brand','description','tags','searchKeywords','unit','purchasePrice','price','mrp','discount','pricingMode','offerTitle','offerStart','offerEnd','tax','threshold','supplier','status','featured','images','variants','multiUnitEnabled','autoPackPricing','quantityOffersEnabled','sealedPackTracking','sellingUnits','quantityRules','unitSettings','modelPath','modelIllustrative','spinImages'];
 
 export const querySchema = z.object({
   photos:z.enum(['only']).optional(),
@@ -26,7 +27,14 @@ export async function ensureProductFields(data, session) {
   requireThat(await Category.exists({ _id: data.category, parent: null }).session(session), 422, 'Choose a top-level category.');
   if (data.subcategory) requireThat(await Category.exists({ _id: data.subcategory, parent: data.category }).session(session), 422, 'Subcategory does not belong to this category.');
   if (data.supplier) requireThat(await Supplier.exists({ _id: data.supplier }).session(session), 422, 'Supplier does not exist.');
-  const clean = { ...data, scanCodes: [data.barcode, ...(data.variants || []).map(variant => variant.barcode)].filter(Boolean) };
+  const clean = {
+    ...data,
+    scanCodes: [
+      data.barcode,
+      ...(data.variants || []).map(variant => variant.barcode),
+      ...(data.sellingUnits || []).map(unit => unit.barcode),
+    ].filter(Boolean),
+  };
   if(clean.pricingMode==='selling')clean.discount=clean.mrp>clean.price?divider(clean.mrp-clean.price,10000,clean.mrp):0;
   delete clean.barcode;
   if (data.barcode) clean.barcode = data.barcode;
@@ -35,20 +43,46 @@ export async function ensureProductFields(data, session) {
 
 export async function augment(products) {
   const ids = products.map(product => product._id);
-  const batches = await InventoryBatch.aggregate([
-    { $match: { product: { $in: ids }, quantity: { $gt: 0 }, ...sellableFilter() } },
-    { $group: { _id: { product: '$product', variant: '$variant' }, quantity: { $sum: '$quantity' } } },
-  ]);
-  const map = new Map();
+  const batches = await InventoryBatch.find({
+    product: { $in: ids },
+    quantity: { $gt: 0 },
+    ...sellableFilter(),
+  }).select('product variant quantity packs').lean();
+  const stockMap = new Map();
+  const packMap = new Map();
+  const unitConvByProduct = new Map(
+    products.map(product => [
+      String(product._id),
+      new Map((product.sellingUnits || []).map(unit => [unit.key, unit.conversion])),
+    ]),
+  );
   for (const batch of batches) {
-    const key = String(batch._id.product);
-    const stock = map.get(key) || Object.create(null);
-    stock[batch._id.variant || 'base'] = batch.quantity;
-    map.set(key, stock);
+    const key = String(batch.product);
+    const variantKey = batch.variant || 'base';
+    const stock = stockMap.get(key) || Object.create(null);
+    stock[variantKey] = (stock[variantKey] || 0) + batch.quantity;
+    stockMap.set(key, stock);
+
+    const byVariant = packMap.get(key) || Object.create(null);
+    const entry = byVariant[variantKey] || { loose: 0, packs: Object.create(null) };
+    const convs = unitConvByProduct.get(key);
+    let sealedBase = 0;
+    for (const pack of batch.packs || []) {
+      const conv = convs?.get(pack.unitKey) || 0;
+      if (conv > 0 && pack.count > 0) {
+        sealedBase += pack.count * conv;
+        entry.packs[pack.unitKey] = (entry.packs[pack.unitKey] || 0) + pack.count;
+      }
+    }
+    entry.loose += Math.max(0, batch.quantity - sealedBase);
+    byVariant[variantKey] = entry;
+    packMap.set(key, byVariant);
   }
   return products.map(product => {
-    const stock = map.get(String(product._id)) || {};
-    return { ...product, available: Object.values(stock).reduce((total, quantity) => total + quantity, 0), stock };
+    const key = String(product._id);
+    const stock = stockMap.get(key) || {};
+    const packStock = packMap.get(key) || {};
+    return { ...product, available: Object.values(stock).reduce((total, quantity) => total + quantity, 0), stock, packStock };
   });
 }
 
@@ -64,18 +98,24 @@ export function closeEnough(a, b) {
 }
 
 export async function saveProduct(data,key,opening,actor) {
+  if (!key) await ensureSkuCounter();
   return transaction(async session => {
     const row = key ? await Product.findById(key).session(session) : new Product();
     requireThat(row, 404, 'Product not found.');
     const clean = await ensureProductFields(data, session);
     if (!key && data.threshold === undefined) clean.threshold = (await StoreSettings.findOne({ key: 'store' }).session(session)).lowStockDefault;
     if (key) {
+      requireThat(!clean.sku || clean.sku === row.sku, 409, 'SKU cannot be changed once assigned.');
+      delete clean.sku;
       const keys = new Set((data.variants || []).map(variant => variant.key));
       const removed = row.variants.filter(variant => !keys.has(variant.key)).map(variant => variant.key);
       if (removed.length) requireThat(!await InventoryBatch.exists({ product: row.id, variant: { $in: removed } }).session(session), 409, 'Keep variant keys that have inventory history.');
       requireThat(!row.quantity || row.unit === clean.unit,409,'Remove stock before changing the unit of measure.');
       if (row.quantity) delete clean.purchasePrice;
       if (!clean.barcode) row.barcode = undefined;
+    } else {
+      if (!clean.sku) clean.sku = await allocateNextSku(session);
+      else await syncSkuCounterFor(clean.sku, session);
     }
     if(Object.hasOwn(clean,'modelPath') && clean.modelPath!==row.modelPath)row.modelSource='manual';
     row.set(clean);

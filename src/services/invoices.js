@@ -178,8 +178,15 @@ export async function renderShoppingSummary(res,request,store,name,qr,zone) {
   header(document,{store:store?.name,contacts:[store?.address,store?.phone].filter(Boolean).join(' | '),
     title:'Shopping Summary',badge:'PAYMENT PENDING',qr:graphic});
   details(document,{referenceLabel:'SHOPPING REFERENCE',reference:request.code,created:date(request.createdAt,zone),buyer:name});
-  lineTable(document,request.items.map(item=>({name:item.name,quantity:item.quantity/1000,
-    unitPrice:format(item.unitPrice),amount:format(item.total)})));
+  lineTable(document,request.items.map(item=>({
+    name:item.name,
+    quantity:item.sellUnit&&item.sellUnitName&&item.conversion&&item.conversion!==1000
+      ?`${(item.sellQuantity??item.quantity)/1000} ${item.sellUnitName} (${item.quantity/1000})`
+      :item.quantity/1000,
+    unitPrice:format(item.unitPrice),
+    amount:format(item.total),
+    notes:item.appliedOffer||undefined,
+  })));
   totals(document,[],'Estimated total',format(request.estimatedTotal));
   note(document,'Payment pending. Show this summary at the counter. The final invoice reflects the prices and quantities confirmed at payment.');
   finish(document,'Shopping summary | Payment pending');
@@ -203,13 +210,18 @@ export function writeInvoiceTo(stream,sale,payments,zone,{customerView=false}={}
   lineTable(document,sale.items.map(item=>{
     const unit=item.sellingPrice??item.unitPrice;
     const savings=Math.max(item.customerSavings||0,item.discount||0);
-    return {name:[item.name,item.variant].filter(Boolean).join(' / '),quantity:item.quantity/1000+(item.unit?' '+item.unit:''),
+    const hasPack=item.sellUnit&&item.sellUnitName&&item.conversion&&item.conversion!==1000;
+    const displayQty=hasPack
+      ?`${(item.sellQuantity??item.quantity)/1000} ${item.sellUnitName} (${item.quantity/1000} ${item.unit||''})`
+      :item.quantity/1000+(item.unit?' '+item.unit:'');
+    return {name:[item.name,item.variant].filter(Boolean).join(' / '),quantity:displayQty,
       unitPrice:format(unit),amount:format(item.net+item.tax),
-      notes:[item.originalUnit>unit&&'MRP '+format(item.originalUnit),savings>0&&'Discount '+format(savings),
+      notes:[item.sku&&'SKU '+item.sku,item.appliedOffer,item.originalUnit>unit&&'MRP '+format(item.originalUnit),savings>0&&'Discount '+format(savings),
         sale.invoice.taxEnabled&&'GST '+format(item.tax)].filter(Boolean).join(' | ')};
   }));
   const discount=sale.items.reduce((sum,item)=>sum+Math.max(item.customerSavings||0,item.discount||0),0);
-  const rows=[['Before discounts',format(sale.net+discount)],['Discounts and savings',format(discount)]];
+  const totalBase=sale.items.reduce((sum,item)=>sum+item.quantity,0)/1000;
+  const rows=[['Total base quantity',String(totalBase)],['Before discounts',format(sale.net+discount)],['Discounts and savings',format(discount)]];
   if(sale.invoice.taxEnabled)rows.push(['GST',format(sale.tax)]);
   totals(document,rows,'Invoice total',format(sale.total));
   for(const payment of payments.filter(row=>row.type==='sale')){

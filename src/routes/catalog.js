@@ -3,19 +3,24 @@ import { Router } from 'express';
 import { allow, STAFF, STOCK } from '../auth.js';
 import { limit } from '../middlewares/http.js';
 import { listCatalogueCategories, listCategories, createCategory, updateCategory, archiveCategory } from '../controllers/categories.js';
-import { searchCatalogue, getCatalogueProduct, listProducts, getProduct, scanProduct, exportProducts, importProducts, bulkProducts, createProduct, updateProduct, archiveProduct } from '../controllers/products.js';
+import { searchCatalogue, getCatalogueProduct, listProducts, getProduct, nextProductSku, scanProduct, exportProducts, importProducts, bulkProducts, createProduct, updateProduct, archiveProduct } from '../controllers/products.js';
+import { speechAudio, translateAdminText } from '../controllers/speech.js';
 
 export const catalog = Router();
 
 catalog.get('/catalog/categories', customerExperience,browsing,listCatalogueCategories);
 const catalogueSearchLimit=limit(60000,120,'Too many searches. Try again shortly.',{skip:req=>!req.query.q});
+const speechLimit=limit(60000,120,'Too many speech requests. Try again shortly.');
+catalog.get('/catalog/speech', speechLimit, customerExperience, browsing, speechAudio);
 catalog.get('/catalog/products', catalogueSearchLimit,customerExperience,browsing,searchCatalogue);
 catalog.get('/catalog/products/:id', customerExperience,browsing,getCatalogueProduct);
 catalog.get('/admin/categories', allow(...STAFF), listCategories);
+catalog.get('/admin/translate', allow(...STAFF), translateAdminText);
 catalog.post('/admin/categories', allow(...STOCK), createCategory);
 catalog.put('/admin/categories/:id', allow(...STOCK), updateCategory);
 catalog.delete('/admin/categories/:id', allow(...STOCK), archiveCategory);
 catalog.get('/admin/products', allow(...STAFF), listProducts);
+catalog.get('/admin/products/next-sku', allow(...STOCK), nextProductSku);
 catalog.get('/admin/products/item/:id', allow(...STAFF), getProduct);
 catalog.get('/admin/products/scan/:code', allow(...STAFF), scanProduct);
 catalog.get('/admin/products.csv', allow(...STOCK), exportProducts);

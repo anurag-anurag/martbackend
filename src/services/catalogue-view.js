@@ -6,29 +6,48 @@ import { Product,InventoryBatch } from '../models.js';
 import { requireThat,sellableFilter } from '../domain.js';
 import { publicCategories } from './categories.js';
 import { activeProductFields,sorts } from './products.js';
+import { storeSettings, unitPolicyOf } from './settings.js';
 
 const fields=Object.fromEntries(activeProductFields.split(' ').map(key=>[key,1]));
 function availabilityStages() {
   return [
     {$lookup:{from:InventoryBatch.collection.name,localField:'_id',foreignField:'product',
-      pipeline:[{$match:{quantity:{$gt:0},...sellableFilter()}},{$group:{_id:'$variant',units:{$sum:'$quantity'}}}],as:'counts'}},
-    {$set:{available:{$sum:'$counts.units'}}},
+      pipeline:[{$match:{quantity:{$gt:0},...sellableFilter()}},{$project:{variant:1,quantity:1,packs:1}}],as:'batches'}},
+    {$set:{available:{$sum:'$batches.quantity'}}},
     {$set:{out:{$cond:[{$gt:['$available',0]},0,1]}}},
   ];
 }
-function exposed(product,policy,day,processing) {
-  const {counts,...row}=product;
+function exposed(product,policy,unitPolicy,day,processing) {
+  const {batches,...row}=product;
   delete row.out;
   delete row.effective;
   delete row.offerPercent;
   if(policy.viewer3D)row.modelProcessing=processing.has(String(row._id));
-  row.stock=Object.fromEntries(counts.map(value=>[value._id || 'base',value.units]));
+  const stock=Object.create(null);
+  const packStock=Object.create(null);
+  const convs=new Map((row.sellingUnits||[]).map(u=>[u.key,u.conversion]));
+  for(const batch of batches||[]) {
+    const vk=batch.variant||'base';
+    stock[vk]=(stock[vk]||0)+batch.quantity;
+    const entry=packStock[vk]||{loose:0,packs:Object.create(null)};
+    let sealed=0;
+    for(const pack of batch.packs||[]) {
+      const conv=convs.get(pack.unitKey)||0;
+      if(conv>0&&pack.count>0){sealed+=pack.count*conv;entry.packs[pack.unitKey]=(entry.packs[pack.unitKey]||0)+pack.count;}
+    }
+    entry.loose+=Math.max(0,batch.quantity-sealed);
+    packStock[vk]=entry;
+  }
+  row.stock=stock;
+  row.packStock=packStock;
   if (!policy.prices) {
     for(const key of ['price','mrp','discount','tax','offerTitle','offerStart','offerEnd'])delete row[key];
     row.variants=row.variants?.map(({price:_price,...variant})=>variant) || [];
+    row.sellingUnits=row.sellingUnits?.map(({key,name,nameHi,conversion,barcode,autoConvert,active})=>({key,name,nameHi,conversion,barcode,autoConvert,active})) || [];
+    row.quantityRules=[];
   }
   else {
-    row.pricing=priceLine(row,'',1000,0,0,day);
+    row.pricing=priceLine(row,'',1000,0,0,day,{policy:unitPolicy});
     row.pricingDay=day;
     if(!row.pricing?.savings){
       delete row.offerStart;delete row.offerEnd;delete row.offerTitle;
@@ -119,10 +138,11 @@ export async function catalogue(data,policy,zone,signal) {
   const base=[{$match:filter},{$project:fields},...priceStages];
   const stock=[...availabilityStages(),{$match:stockFilter(policy,data.availability)}];
   const skip=(data.page-1)*data.limit;
+  const unitPolicy=unitPolicyOf(await storeSettings());
   if(normalizeSearch(data.q)){
     const {items,total,suggestion}=await rankedPage({base,stock,sort,categories,data,policy,signal});
     const processing=await processingModels(items,policy);
-    return {items:items.map(row=>exposed(row,policy,day,processing)),total,page:data.page,...(suggestion&&{suggestion})};
+    return {items:items.map(row=>exposed(row,policy,unitPolicy,day,processing)),total,page:data.page,...(suggestion&&{suggestion})};
   }
   const [page]=await Product.aggregate([
     ...base,...stock,
@@ -130,12 +150,13 @@ export async function catalogue(data,policy,zone,signal) {
   ]);
   const items=page.items,total=page.total[0]?.count||0;
   const processing=await processingModels(items,policy);
-  return {items:items.map(row=>exposed(row,policy,day,processing)),total,page:data.page};
+  return {items:items.map(row=>exposed(row,policy,unitPolicy,day,processing)),total,page:data.page};
 }
 export async function catalogueItem(id,policy,zone) {
   const day=retailDay(new Date(),zone);
+  const unitPolicy=unitPolicyOf(await storeSettings());
   const filter=categoryFilter({},await publicCategories());
   const [row]=await Product.aggregate([{$match:{...filter,_id:new mongoose.Types.ObjectId(id)}},{$project:fields},...availabilityStages(),{$match:stockFilter(policy,'all')}]);
   requireThat(row,404,'Product not found.');
-  return exposed(row,policy,day,await processingModels([row],policy));
+  return exposed(row,policy,unitPolicy,day,await processingModels([row],policy));
 }

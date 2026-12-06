@@ -10,7 +10,7 @@ export async function readInventory(product) {
     InventoryBatch.find(filter).sort({ createdAt: -1 }).limit(100).populate('product','name sku unit').lean(),
     InventoryMovement.find(filter).sort({ createdAt: -1 }).limit(100).populate('product','name sku unit').lean(),
     StoreSettings.findOne({ key: 'store' }).lean(),
-    Product.find({ status: 'active', ...(product && { _id: product }) }).select('name sku quantity threshold unit').lean(),
+    Product.find({ status: 'active', ...(product && { _id: product }) }).select('name sku quantity threshold unit multiUnitEnabled sealedPackTracking sellingUnits').lean(),
   ]);
   const available = await InventoryBatch.aggregate([
     { $match: { product: { $in: products.map(product => product._id) }, ...sellableFilter() } },
@@ -34,7 +34,7 @@ export async function recordMovement(line,actor) {
     if (['damage','expiry'].includes(line.type) && result.cost > 0) {
       await Expense.create([{ description:product.name + ' · ' + line.reason,category:'Inventory write-off',amount:result.cost,date:new Date(),actor:actor }],{session});
     }
-    await audit(actor, line.type, 'inventory', product.id, { quantity: line.quantity, variant: line.variant, reason: line.reason }, session);
+    await audit(actor, line.type, 'inventory', product.id, { quantity: line.quantity, sellUnit: line.sellUnit || '', variant: line.variant, reason: line.reason }, session);
     return result;
   });
 }

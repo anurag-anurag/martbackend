@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { PAYMENT_METHODS, ROLES, UNITS } from '../models.js';
+import { PAYMENT_METHODS, ROLES } from '../models.js';
 import { HttpError } from '../domain.js';
 
 export const id = z.string().regex(/^[a-fA-F0-9]{24}$/);
@@ -21,27 +21,76 @@ export const category = z.object({
   description: string(2000).optional(), icon: z.enum(['jewellery','plastic','grocery','kitchen','cleaning','personal','daily','misc']).optional(),
   image: image.or(z.literal('')).optional(), parent: id.nullable().optional(), sort: z.number().int().min(0).max(10000).optional(), active: z.boolean().optional(),
 }).strict();
+const sellingUnitSchema = z.object({
+  key: required(36).regex(/^[a-zA-Z0-9_-]+$/).refine(key => key !== 'base', 'The selling unit key base is reserved.'),
+  name: required(60),
+  nameHi: string(60).optional(),
+  conversion: z.number().int().min(1).max(100_000_000),
+  price: money,
+  mrp: money.optional(),
+  purchasePrice: money.optional(),
+  barcode: string(60).optional(),
+  autoConvert: z.boolean().optional(),
+  active: z.boolean().optional(),
+}).strict();
+const quantityRuleSchema = z.object({
+  key: required(40).regex(/^[a-zA-Z0-9_-]+$/),
+  unitKey: string(36).default(''),
+  minQuantity: z.number().int().min(1000).max(100_000_000),
+  offerType: z.enum(['bundle-total', 'per-unit', 'percent']).default('bundle-total'),
+  value: money,
+  repeatable: z.boolean().optional(),
+  title: string(80).optional(),
+  startDate: z.iso.date().or(z.literal('')).optional(),
+  endDate: z.iso.date().or(z.literal('')).optional(),
+  active: z.boolean().optional(),
+}).strict().superRefine((rule, ctx) => {
+  if (rule.offerType === 'percent' && rule.value > 10000) {
+    ctx.addIssue({ code: 'custom', path: ['value'], message: 'Percentage discount cannot exceed 100%.' });
+  }
+  if (rule.startDate && rule.endDate && rule.startDate > rule.endDate) {
+    ctx.addIssue({ code: 'custom', path: ['endDate'], message: 'Offer end date must be on or after start date.' });
+  }
+});
+export const packCountSchema = z.array(z.object({ unitKey: required(36), count: z.number().int().min(0).max(100_000) }).strict()).max(30).optional();
 export const product = z.object({
-  sku: required(60).toUpperCase(), barcode: string(60).optional(), name: required(), nameHi: string().optional(),
+  sku: string(60).transform(value => value ? value.toUpperCase() : undefined).optional(), barcode: string(60).optional(), name: required(), nameHi: string().optional(),
   category: id, subcategory: id.nullable().optional(), brand: string().optional(), description: string(5000).optional(),
   tags: z.array(required(50)).max(16).optional(), searchKeywords: z.array(required(65)).max(16).optional(),
   images: z.array(image).max(10).optional(), spinImages:z.array(image).max(36).optional(),
-  modelPath:z.string().max(250).regex(/^\/((media\/models)|uploads)\/[A-Za-z0-9._-]+\.(glb|gltf)$/).or(z.literal('')).optional(), modelIllustrative:z.boolean().optional(), unit: z.enum(UNITS), purchasePrice: money.optional(),
+  modelPath:z.string().max(250).regex(/^\/((media\/models)|uploads)\/[A-Za-z0-9._-]+\.(glb|gltf)$/).or(z.literal('')).optional(), modelIllustrative:z.boolean().optional(), unit: required(40), purchasePrice: money.optional(),
   pricingMode:z.literal('selling').optional(),offerTitle:string(80).optional(),offerStart:z.iso.date().or(z.literal('')).optional(),offerEnd:z.iso.date().or(z.literal('')).optional(),
   price: money, mrp: money.optional(), discount: rate.optional(), tax: rate.optional(),
   threshold: z.number().int().min(0).max(1_000_000).optional(), supplier: id.nullable().optional(),
   variants: z.array(z.object({ key: required(36).regex(/^[a-zA-Z0-9_-]+$/).refine(key => key !== 'base','The variant key base is reserved.'), name: required(), barcode: string(60).optional(), price: money.optional() }).strict()).max(30).optional(),
+  multiUnitEnabled: z.boolean().optional(),
+  autoPackPricing: z.boolean().optional(),
+  quantityOffersEnabled: z.boolean().optional(),
+  sealedPackTracking: z.boolean().optional(),
+  sellingUnits: z.array(sellingUnitSchema).max(20).optional(),
+  quantityRules: z.array(quantityRuleSchema).max(40).optional(),
+  unitSettings: z.object({ showPackSavings: z.boolean().optional(), showOfferSuggestions: z.boolean().optional(), customerUnitSelection: z.boolean().optional() }).strict().optional(),
   status: z.enum(['active','draft','archived']).optional(), featured: z.boolean().optional(),
 }).strict().superRefine((value, ctx) => {
   if (value.mrp && value.mrp < value.price) ctx.addIssue({ code: 'custom', message: 'MRP cannot be below selling price.', path: ['mrp'] });
   if((value.offerStart||value.offerEnd||value.offerTitle) && (value.pricingMode!=='selling'||!(value.mrp>value.price)))ctx.addIssue({code:'custom',path:['offerStart'],message:'An offer needs a selling price below MRP.'});
   if(value.offerStart&&value.offerEnd&&value.offerStart>value.offerEnd)ctx.addIssue({code:'custom',path:['offerEnd'],message:'Offer end must be on or after the start date.'});
   const variants = value.variants || [];
-  const barcodes = [value.barcode, ...variants.map(v => v.barcode)].filter(Boolean);
+  const units = value.sellingUnits || [];
+  const rules = value.quantityRules || [];
+  const barcodes = [value.barcode, ...variants.map(v => v.barcode), ...units.map(u => u.barcode)].filter(Boolean);
   if (new Set(variants.map(v => v.key)).size !== variants.length) ctx.addIssue({ code: 'custom', path: ['variants'], message: 'Variant keys must be unique.' });
+  if (new Set(units.map(u => u.key)).size !== units.length) ctx.addIssue({ code: 'custom', path: ['sellingUnits'], message: 'Selling unit keys must be unique.' });
+  if (new Set(rules.map(r => r.key)).size !== rules.length) ctx.addIssue({ code: 'custom', path: ['quantityRules'], message: 'Quantity rule keys must be unique.' });
   if (new Set(barcodes).size !== barcodes.length) ctx.addIssue({ code: 'custom', path: ['variants'], message: 'Barcodes must be unique.' });
+  const unitKeys = new Set(units.map(u => u.key));
+  for (const rule of rules) {
+    if (rule.unitKey && !unitKeys.has(rule.unitKey)) {
+      ctx.addIssue({ code: 'custom', path: ['quantityRules'], message: 'Quantity rule references an unknown selling unit.' });
+    }
+  }
 });
-const item = z.object({ product: id, variant: string(36).default(''), quantity });
+const item = z.object({ product: id, variant: string(36).default(''), sellUnit: string(36).default(''), quantity });
 export const shopping = z.object({contact:z.object({name:string(120).optional(),mobile:string(40).optional()}).strict().optional(), items: z.array(item.strict()).min(1).max(80) }).strict();
 export const tender = z.object({ method: z.enum(PAYMENT_METHODS), amount: money.positive(), reference: string(150).optional() }).strict();
 export const sale = z.object({
@@ -58,7 +107,16 @@ export const batchFields = {
 };
 export const stock = item.extend({
   type: z.enum(['stock-in','stock-out','adjustment','damage','expiry','supplier-return','opening']),
-  direction: z.enum(['in','out']).default('in'), reason: required(400), unitCost: money.optional(), batchId: id.optional(), ...batchFields,
+  direction: z.enum(['in','out']).default('in'), reason: required(400), unitCost: money.optional(), batchId: id.optional(),
+  packs: packCountSchema, ...batchFields,
+}).strict();
+export const openPack = z.object({
+  product: id,
+  variant: string(36).default(''),
+  unitKey: required(36),
+  count: z.number().int().min(1).max(100_000),
+  batchId: id.optional(),
+  reason: string(400).optional(),
 }).strict();
 export const supplier = z.object({ name: required(), contact: string().optional(), email: email.or(z.literal('')).optional(),
   phone: string(45).optional(), address: string(600).optional(), taxId: string(30).optional(), active: z.boolean().optional(),
@@ -78,6 +136,14 @@ export const settings = z.object({
   locale: z.enum(['en','hi']), theme: z.enum(['system','light','dark']), kioskMinutes: z.number().int().min(1).max(30),
   lowStockDefault: z.number().int().min(0).max(1_000_000), expiryDays: z.number().int().min(0).max(365), reorderMultiplier: z.number().int().min(1).max(10),
   alerts: z.object({ stock: z.boolean(), expiry: z.boolean(), supplier: z.boolean(), daily: z.boolean() }).strict(),
+  unitPricing: z.object({
+    multiUnitSelling: z.boolean(),
+    autoPackConversion: z.boolean(),
+    autoQuantityOffers: z.boolean(),
+    showPackSavings: z.boolean(),
+    showOfferSuggestions: z.boolean(),
+    customerUnitSelection: z.boolean(),
+  }).partial().strict(),
 }).partial().strict();
 export function validate(schema, input) {
   const value = schema.safeParse(input);

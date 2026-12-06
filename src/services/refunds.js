@@ -23,6 +23,9 @@ export async function refundSale(id,data,actor) {
       const product = await Product.findById(item.product).session(session);
       requireThat(product,409,'Original product is unavailable.');
       validateUnit(product, quantity, item.variant);
+      if (item.sealedPack && item.conversion > 0) {
+        requireThat(quantity % item.conversion === 0, 422, 'Sealed-pack returns must be whole pack quantities.');
+      }
       const amounts = Object.fromEntries(['net','tax','cost','gross','discount'].map(key => [key, share(item[key],item.returned,quantity,item.quantity)]));
       await restoreStock(product, item, quantity, amounts.cost, { type: 'customer-return', reference: row.number, actor: actor, reason: data.reason, session });
       item.returned += quantity;
