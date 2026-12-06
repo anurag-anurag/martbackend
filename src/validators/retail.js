@@ -133,7 +133,7 @@ export const expense = z.object({
 export const settings = z.object({
   name: required(), logo: image.or(z.literal('')), address: string(600), phone: string(45), currency: z.enum(['INR','USD','EUR','GBP']),
   taxEnabled: z.boolean(), taxId: string(30), invoicePrefix: required(12).regex(/^[A-Za-z0-9-]+$/), invoiceFooter: string(300),
-  locale: z.enum(['en','hi']), theme: z.enum(['system','light','dark']), kioskMinutes: z.number().int().min(1).max(30),
+  locale: z.enum(['en','hi']), theme: z.enum(['system','light','dark']), kioskMinutes: z.number().int().min(0).max(30),
   lowStockDefault: z.number().int().min(0).max(1_000_000), expiryDays: z.number().int().min(0).max(365), reorderMultiplier: z.number().int().min(1).max(10),
   alerts: z.object({ stock: z.boolean(), expiry: z.boolean(), supplier: z.boolean(), daily: z.boolean() }).strict(),
   unitPricing: z.object({

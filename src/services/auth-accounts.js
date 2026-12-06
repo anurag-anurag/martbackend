@@ -1,7 +1,6 @@
-import { AuditLog,Customer,User } from '../models.js';
-import { beginSession,endSession,hashPassword,verifyLogin } from '../auth.js';
+import { AuditLog,Customer,Session,User } from '../models.js';
+import { beginSession,endSession,hashPassword,PERSISTENT_SESSION_MS,refreshSessionCookie,verifyLogin } from '../auth.js';
 import { audit,transaction } from '../db.js';
-import { getExperience } from './experience.js';
 import { requireThat } from '../domain.js';
 import { contactValues, ensureUniqueContact } from './customer-records.js';
 
@@ -29,9 +28,10 @@ export async function registerCustomer({ password,name,email,phone }, context) {
   return beginSession(user,context[1],context[2]);
 }
 export async function renewKioskSession(req,res,config) {
-  const minutes=(await getExperience()).inactivityMinutes;
-  if (req.session.expiresAt - Date.now() < (minutes - .4) * 60000) {
-    await endSession(req,res,config);
-    await beginSession(req.user,res,config,req.session);
+  if (!req.session) return;
+  const targetExpiry = Date.now() + PERSISTENT_SESSION_MS;
+  if (req.session.expiresAt.getTime() < targetExpiry - 24 * 3600000) {
+    await Session.updateOne({ _id: req.session.id }, { $set: { expiresAt: new Date(targetExpiry) } });
+    refreshSessionCookie(req.user, res, config, req.session.sessionId);
   }
 }

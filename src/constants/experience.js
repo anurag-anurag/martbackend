@@ -5,7 +5,7 @@ export const experienceDefaults = Object.freeze({
   viewer3D:true, autoGenerate3D:false, slideshow:true, animations:true,
   promotions:true,offers:true,heroProduct:'', stockDisplay:'last', fullscreen:true, theme:'system', language:'en',
   ...shoppingDefaults,...preferenceDefaults,slideshowMs:2500, animationIntensity:55, cardSize:'large', columns:3,
-  inactivityMinutes:5, requestExpirationMinutes:45,
+  inactivityMinutes:0, requestExpirationMinutes:45,
 });
 export const liveRequestStates = ['open','pending','retrieved','processing'];
 export const requestedState = state => state==='open' ? 'pending' : state;

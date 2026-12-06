@@ -833,6 +833,10 @@ test('mobile sign-in requires an existing number and explicit registration isola
     await guestBrowser.get(pathFor(temporary)+'/invoice.pdf').set(access(temporary)).expect(200).expect(pdf);
     await request.get(pathFor(temporary)+'/invoice.pdf').expect(404);
     await owner.get(root+'/admin/sales/'+guestSale._id+'/invoice.pdf').expect(200).expect(pdf);
+    const byPhone=(await owner.get(root+'/admin/sales?number='+phone).expect(200)).body;
+    assert.ok(byPhone.items.some(row=>row._id===ownSale._id));
+    const byInvoice=(await owner.get(root+'/admin/sales?number='+ownSale.number).expect(200)).body;
+    assert.deepEqual(byInvoice.items.map(row=>row._id),[ownSale._id]);
     const detail=(await shopper.get(pathFor(personal)+'/documents').set(access(personal)).expect(200)).body.invoice;
     assert.equal(detail.status,'Paid');
     assert.equal(detail.items[0].unitPrice,10000);

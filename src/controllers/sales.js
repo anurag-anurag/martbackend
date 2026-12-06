@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { reportFailure } from '../utils/operational-log.js';
-import { Payment, Sale } from '../models.js';
+import { escapeRegex } from '../utils/domain.js';
+import { Customer, Payment, Sale, ShoppingRequest } from '../models.js';
 import { SALES } from '../auth.js';
 import { renderInvoice } from '../receipts.js';
 import { afterStock } from '../services/stock-movements.js';
@@ -23,9 +24,41 @@ export const createSale = async (req,res) => {
   res.status(created ? 201 : 200).json(viewSale(document.toObject(),req.user,await whatsappAvailability(config)));
 };
 
+async function buildSalesFilter(rawQuery) {
+  if (!rawQuery) return {};
+  const text = v.validate(v.required(100), rawQuery);
+  const upper = text.toUpperCase();
+  if (upper.startsWith('SM-')) {
+    return { number: new RegExp('^' + escapeRegex(upper), 'i') };
+  }
+  const textRegex = new RegExp(escapeRegex(text), 'i');
+  const clauses = [{ number: new RegExp(escapeRegex(upper), 'i') }, { 'buyer.name': textRegex }];
+
+  const digits = text.replace(/\D/g, '');
+  const tail = digits.length > 10 ? digits.slice(-10) : digits;
+  const mobileTerms = [...new Set([tail, digits].filter((d) => d && d.length >= 4))];
+  const customerQuery = mobileTerms.length
+    ? { $or: [{ phone: new RegExp(mobileTerms.map(escapeRegex).join('|')) }, { verifiedMobile: new RegExp(mobileTerms.map(escapeRegex).join('|')) }, { name: textRegex }] }
+    : { name: textRegex };
+  const requestQuery = mobileTerms.length
+    ? { $or: [{ 'contact.mobile': new RegExp(mobileTerms.map(escapeRegex).join('|')) }, { 'contact.name': textRegex }] }
+    : { 'contact.name': textRegex };
+
+  if (mobileTerms.length) {
+    clauses.push({ 'buyer.mobile': new RegExp(mobileTerms.map(escapeRegex).join('|')) });
+  }
+  const [customerIds, requestIds] = await Promise.all([
+    Customer.find(customerQuery).distinct('_id'),
+    ShoppingRequest.find(requestQuery).distinct('_id'),
+  ]);
+  if (customerIds.length) clauses.push({ customer: { $in: customerIds } });
+  if (requestIds.length) clauses.push({ request: { $in: requestIds } });
+  return { $or: clauses };
+}
+
 export const listSales = async (req,res) => {
   const { page, limit } = v.validate(z.object({ page: z.coerce.number().int().min(1).max(5000).default(1), limit: z.coerce.number().int().min(1).max(100).default(50) }), req.query);
-  const filter = req.query.number ? { number: v.validate(v.required(100),req.query.number).toUpperCase() } : {};
+  const filter = await buildSalesFilter(req.query.number);
   const rows = await Sale.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).populate(saleContactPaths).lean();
   const availability=await whatsappAvailability(req.app.get('whatsappConfig'));
   res.json({ items: rows.map(row => viewSale(row,req.user,availability)), total: await Sale.countDocuments(filter) });

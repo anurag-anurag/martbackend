@@ -5,7 +5,7 @@ import { audit,transaction } from '../db.js';
 
 export function experienceOf(row) {
   const current=row?.customerExperience?.toObject?.() || row?.customerExperience;
-  return { ...experienceDefaults,theme:row?.theme || 'system',language:row?.locale || 'en',inactivityMinutes:row?.kioskMinutes ?? 5,...current };
+  return { ...experienceDefaults,theme:row?.theme || 'system',language:row?.locale || 'en',inactivityMinutes:row?.kioskMinutes ?? 0,...current };
 }
 export const getExperience = async () => experienceOf(await StoreSettings.findOne({key:'store'}).lean());
 export async function updateExperience(actor,value) {

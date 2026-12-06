@@ -2,8 +2,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import cookieParser from 'cookie-parser';
 import { createHmac,randomBytes,randomUUID } from 'node:crypto';
-import { Customer, Session, User, StoreSettings } from '../models.js';
-import { experienceOf } from './experience.js';
+import { Customer, Session, User } from '../models.js';
 import { requireThat } from '../domain.js';
 import { samePhone } from './customer-records.js';
 
@@ -40,14 +39,21 @@ export function publicUser(user, session={}) {
   return { _id: user.id, name: user.name, email: user.passwordlessOnly ? undefined : user.email, role: user.role,
     ...(user.role==='Customer'&&{mobileVerified:!!session.verifiedMobile}), permissions: { reports:canReport(user),returns:canReturn(user) }, notifications: user.notifications };
 }
+export const PERSISTENT_SESSION_MS = 365 * 24 * 3600000;
+
 export async function beginSession(user, res, config, {verifiedMobile,shoppingName,shoppingMobile,billDevice}={}) {
-  const settings = user.role === 'Customer' ? await StoreSettings.findOne({ key: 'store' }).lean() : null;
-  const duration = settings ? experienceOf(settings).inactivityMinutes * 60000 : 8 * 3600000;
+  const duration = PERSISTENT_SESSION_MS;
   const sessionId = randomUUID();
   const session=await Session.create({ user: user.id, sessionId, expiresAt: new Date(Date.now() + duration), verifiedMobile,shoppingName,shoppingMobile,billDevice });
   const token = jwt.sign({ sid: sessionId }, config.JWT_SECRET, { subject: user.id, expiresIn: Math.floor(duration / 1000), issuer: 'smartmart360' });
   res.cookie(cookies[lane(user)], token, { ...cookieOptions(config), maxAge: duration });
   return publicUser(user,session);
+}
+
+export function refreshSessionCookie(user, res, config, sessionId) {
+  const duration = PERSISTENT_SESSION_MS;
+  const token = jwt.sign({ sid: sessionId }, config.JWT_SECRET, { subject: user.id, expiresIn: Math.floor(duration / 1000), issuer: 'smartmart360' });
+  res.cookie(cookies[lane(user)], token, { ...cookieOptions(config), maxAge: duration });
 }
 export async function readSession(token, config) {
   if (!token) return null;
