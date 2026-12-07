@@ -7,9 +7,9 @@ import * as v from '../validation.js';
 import { allocateNextSku, ensureSkuCounter, syncSkuCounterFor } from './sku.js';
 import { addStock, removeStock } from './stock-movements.js';
 
-export const activeProductFields = 'sku barcode scanCodes name nameHi category subcategory brand description tags searchKeywords images modelPath modelSource modelIllustrative spinImages unit price mrp discount pricingMode offerTitle offerStart offerEnd tax variants multiUnitEnabled autoPackPricing quantityOffersEnabled sealedPackTracking sellingUnits quantityRules unitSettings status featured sold createdAt';
+export const activeProductFields = 'sku barcode scanCodes name nameHi category subcategory brand description tags searchKeywords images modelPath modelSource modelIllustrative spinImages unit netQuantity netUnit price mrp discount pricingMode offerTitle offerStart offerEnd inOffer tax variants multiUnitEnabled autoPackPricing quantityOffersEnabled sealedPackTracking sellingUnits quantityRules unitSettings status featured newArrival sold createdAt';
 
-export const fields = ['sku','barcode','name','nameHi','category','subcategory','brand','description','tags','searchKeywords','unit','purchasePrice','price','mrp','discount','pricingMode','offerTitle','offerStart','offerEnd','tax','threshold','supplier','status','featured','images','variants','multiUnitEnabled','autoPackPricing','quantityOffersEnabled','sealedPackTracking','sellingUnits','quantityRules','unitSettings','modelPath','modelIllustrative','spinImages'];
+export const fields = ['sku','barcode','name','nameHi','category','subcategory','brand','description','tags','searchKeywords','unit','netQuantity','netUnit','purchasePrice','price','mrp','discount','pricingMode','offerTitle','offerStart','offerEnd','inOffer','tax','threshold','supplier','status','featured','newArrival','images','variants','multiUnitEnabled','autoPackPricing','quantityOffersEnabled','sealedPackTracking','sellingUnits','quantityRules','unitSettings','modelPath','modelIllustrative','spinImages'];
 
 export const querySchema = z.object({
   photos:z.enum(['only']).optional(),
@@ -36,6 +36,10 @@ export async function ensureProductFields(data, session) {
     ].filter(Boolean),
   };
   if(clean.pricingMode==='selling')clean.discount=clean.mrp>clean.price?divider(clean.mrp-clean.price,10000,clean.mrp):0;
+  if (clean.netQuantity == null || !clean.netUnit) {
+    clean.netQuantity = undefined;
+    clean.netUnit = '';
+  }
   delete clean.barcode;
   if (data.barcode) clean.barcode = data.barcode;
   return clean;
@@ -118,6 +122,10 @@ export async function saveProduct(data,key,opening,actor,variantStocks) {
       else await syncSkuCounterFor(clean.sku, session);
     }
     if(Object.hasOwn(clean,'modelPath') && clean.modelPath!==row.modelPath)row.modelSource='manual';
+    if (clean.netQuantity === undefined) {
+      row.netQuantity = undefined;
+      row.netUnit = '';
+    }
     row.set(clean);
     await row.save({ session });
     if (opening && (opening.quantity > 0 || opening.packs?.some(p => p.count > 0))) {

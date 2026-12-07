@@ -195,10 +195,17 @@ test('accounts, catalogue, stock, billing, receipts and reports share a real Mon
     app.set('generation',null);
     await ownerClient.post('/api/admin/uploads').attach('image',Buffer.from('<svg>invalid upload</svg>'),'sample.svg').expect(415);
     await ownerClient.post('/api/admin/products').send(data).expect(409);
-    const unused = (await ownerClient.post('/api/admin/products').send({...data,sku:'ARCHIVE-ME',barcode:''}).expect(201)).body;
+    const unused = (await ownerClient.post('/api/admin/products').send({...data,sku:'ARCHIVE-ME',barcode:'',netQuantity:400,netUnit:'ml'}).expect(201)).body;
+    assert.equal(unused.netQuantity,400);
+    assert.equal(unused.netUnit,'ml');
+    const editedUnused = (await ownerClient.put('/api/admin/products/'+unused._id).send({...data,sku:'ARCHIVE-ME',barcode:'',netQuantity:1,netUnit:'kg'}).expect(200)).body;
+    assert.equal(editedUnused.netQuantity,1);
+    assert.equal(editedUnused.netUnit,'kg');
     await ownerClient.delete('/api/admin/products/'+unused._id).send({}).expect(204);
     await request.get('/api/catalog/products/'+unused._id).expect(404);
     assert.equal((await Product.findById(unused._id)).status,'archived');
+    await ownerClient.delete('/api/admin/products/'+unused._id+'/permanent').send({}).expect(204);
+    assert.equal(await Product.findById(unused._id),null);
     await guestClient.put('/api/customer/profile').send({favourites:[product._id],shoppingList:[product._id],recentlyViewed:[product._id]}).expect(200);
   });
   await t.test('purchases update weighted-average cost and requests leave inventory untouched',async () => {
@@ -320,13 +327,19 @@ test('accounts, catalogue, stock, billing, receipts and reports share a real Mon
     assert.equal(refund.items[0].cost,undefined);
   });
 
-  await t.test('scheduled offers, stale counter quotes, and actual sale accounting',async()=>{
+  await t.test('scheduled offers, new arrivals, stale counter quotes, and actual sale accounting',async()=>{
     const upsert={category:category._id,unit:'piece',pricingMode:'selling',mrp:49900,price:39900,purchasePrice:25000,offerTitle:'Counter offer',tax:0};
+    const regularDiscount=(await ownerClient.post('/api/v1/admin/products').send({category:category._id,unit:'piece',pricingMode:'selling',mrp:49900,price:39900,purchasePrice:25000,tax:0,sku:'REG-DISC',name:'Regular MRP Discount',opening:{quantity:2000}}).expect(201)).body;
+    const newItem=(await ownerClient.post('/api/v1/admin/products').send({category:category._id,unit:'piece',pricingMode:'selling',mrp:20000,price:18000,purchasePrice:12000,tax:0,newArrival:true,sku:'NEW-ITEM',name:'Fresh Arrival Item',opening:{quantity:2000}}).expect(201)).body;
     const discounted=(await ownerClient.post('/api/v1/admin/products').send({...upsert,sku:'COUNTER-OFFER',name:'Counter offer tin',opening:{quantity:3000}}).expect(201)).body;
     const expired=(await ownerClient.post('/api/v1/admin/products').send({...upsert,sku:'OLD-OFFER',name:'Past offer tin',offerEnd:'2020-01-01'}).expect(201)).body;
     const offers=(await request.get('/api/v1/catalog/products?mode=offers&sort=discount-desc').expect(200)).body.items;
     assert.ok(offers.some(row=>row._id===discounted._id));
     assert.ok(!offers.some(row=>row._id===expired._id));
+    assert.ok(!offers.some(row=>row._id===regularDiscount._id));
+    const arrivals=(await request.get('/api/v1/catalog/products?mode=new').expect(200)).body.items;
+    assert.ok(arrivals.some(row=>row._id===newItem._id));
+    assert.ok(!arrivals.some(row=>row._id===regularDiscount._id));
     const one=(await request.get('/api/v1/catalog/products/'+discounted._id).expect(200)).body;
     assert.equal(one.pricing.sellingPrice,39900);
     assert.equal(one.pricing.savings,10000);
@@ -765,7 +778,9 @@ test('mobile sign-in requires an existing number and explicit registration isola
     const account=registration.body;
     const deviceCookie=registration.headers['set-cookie'].find(cookie=>cookie.startsWith('smartmart_bill_device=')).split(';')[0];
     assert.match(registration.headers['set-cookie'].find(cookie=>cookie.startsWith('smartmart_bill_device=')),/HttpOnly/);
-    const returning=await signIn(stranger,'+91 98912 67301','Returning Shopper');
+    const returningBrowser=supertest.agent(server);
+    const returning=await signIn(returningBrowser,'+91 98912 67301','Returning Shopper');
+    await stranger.post(register).send({phone:'9891267399',name:'Other Customer'}).expect(201);
     await request.post(register).send({phone:'+91 98912 67301',name:'Duplicate Name'}).expect(409);
     const concurrent=await Promise.all([1,2].map(()=>request.post(register).send({phone:'9891267312',name:'Concurrent Shopper'})));
     assert.deepEqual(concurrent.map(response=>response.status).sort(),[201,409]);
@@ -843,6 +858,7 @@ test('mobile sign-in requires an existing number and explicit registration isola
     assert.ok(!('cost' in detail.items[0])&&!('buyer' in detail)&&!('actor' in detail));
     await shopper.get(pathFor(personal)+'/invoice.pdf').set(access(personal)).expect(200).expect(pdf);
     await shopper.get(root+'/customer/invoices/'+ownSale._id+'/invoice.pdf').expect(200).expect(pdf);
+    await returningBrowser.get(root+'/customer/invoices/'+ownSale._id+'/invoice.pdf').expect(200).expect(pdf);
     await stranger.get(root+'/customer/invoices/'+ownSale._id+'/invoice.pdf').expect(404);
     await stranger.get(root+'/customer/invoices').expect(200,{items:[],total:0,page:1});
     const {body:history}=await shopper.get(root+'/customer/invoices').expect(200);
@@ -856,7 +872,8 @@ test('mobile sign-in requires an existing number and explicit registration isola
     assert.equal(restarted._id,account._id);
     assert.equal((await Customer.findOne({user:account._id})).name,initialName);
     await fresh.get(pathFor(personal)+'/invoice.pdf').expect(404);
-    await fresh.get(root+'/customer/invoices').expect(200,{items:[],total:0,page:1});
+    assert.deepEqual((await fresh.get(root+'/customer/invoices').expect(200)).body.items.map(row=>row._id),[ownSale._id]);
+    await fresh.get(root+'/customer/invoices/'+ownSale._id+'/invoice.pdf').expect(200).expect(pdf);
   } finally {
     await StoreSettings.updateOne({key:'store'},{$set:{customerExperience:settings.customerExperience,taxEnabled:settings.taxEnabled}});
   }

@@ -2,7 +2,8 @@ import { STOCK } from '../auth.js';
 import { reportFailure } from '../utils/operational-log.js';
 import { z } from 'zod';
 import { parse } from 'csv-parse/sync';
-import { Product } from '../models.js';
+import { GenerationJob } from '../models/generation-job.js';
+import { Customer, InventoryBatch, InventoryMovement, Notification, Product, Purchase, Sale } from '../models.js';
 import { audit, transaction } from '../db.js';
 import { escapeRegex, requireThat } from '../domain.js';
 import * as v from '../validation.js';
@@ -80,9 +81,9 @@ export const importProducts = async (req,res) => {
     try {
       for (const key of Object.keys(row)) {
         if (row[key] === '') delete row[key];
-        else if (['purchasePrice','price','mrp','discount','tax','threshold'].includes(key)) row[key] = Number(row[key]);
+        else if (['purchasePrice','price','mrp','discount','tax','threshold','netQuantity'].includes(key)) row[key] = Number(row[key]);
         else if (['images','variants','sellingUnits','quantityRules','unitSettings','spinImages','tags','searchKeywords'].includes(key)) row[key] = JSON.parse(row[key]);
-        else if (['featured','modelIllustrative','multiUnitEnabled','autoPackPricing','quantityOffersEnabled','sealedPackTracking'].includes(key) && ['true','false'].includes(row[key])) row[key] = row[key] === 'true';
+        else if (['featured','newArrival','inOffer','modelIllustrative','multiUnitEnabled','autoPackPricing','quantityOffersEnabled','sealedPackTracking'].includes(key) && ['true','false'].includes(row[key])) row[key] = row[key] === 'true';
       }
       return v.validate(v.product, row);
     } catch (error) {
@@ -145,6 +146,44 @@ export const archiveProduct = async (req,res) => {
     row.status = 'archived';
     await row.save({session});
     await audit(req.user.id,'archive','product',row.id,{},session);
+  });
+  req.app.get('io')?.of('/showroom').emit('catalogue:changed');
+  res.status(204).end();
+};
+
+export const deleteProduct = async (req, res) => {
+  const id = v.validate(v.id, req.params.id);
+  await transaction(async session => {
+    const row = await Product.findById(id).session(session);
+    requireThat(row, 404, 'Product not found.');
+    const [hasSales, hasPurchases] = await Promise.all([
+      Sale.exists({ 'items.product': row._id }).session(session),
+      Purchase.exists({ 'lines.product': row._id }).session(session),
+    ]);
+    requireThat(
+      !hasSales && !hasPurchases,
+      409,
+      'Products with sales or purchase history cannot be deleted permanently. Use Archive instead to keep invoices accurate.',
+    );
+    await Promise.all([
+      InventoryBatch.deleteMany({ product: row._id }).session(session),
+      InventoryMovement.deleteMany({ product: row._id }).session(session),
+      GenerationJob.deleteMany({ product: row._id }).session(session),
+      Notification.deleteMany({ productId: row._id }).session(session),
+      Customer.updateMany(
+        {},
+        {
+          $pull: {
+            favourites: row._id,
+            shoppingList: row._id,
+            recentlyViewed: row._id,
+            shoppingItems: { product: row._id },
+          },
+        },
+      ).session(session),
+      Product.deleteOne({ _id: row._id }).session(session),
+    ]);
+    await audit(req.user.id, 'delete', 'product', row.id, { sku: row.sku, name: row.name }, session);
   });
   req.app.get('io')?.of('/showroom').emit('catalogue:changed');
   res.status(204).end();

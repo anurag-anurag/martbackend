@@ -880,6 +880,8 @@ test('Owner pricing, public branding and notification preferences work across po
     assert.equal(await form.getByLabel('Selling price',{exact:true}).inputValue(),'374.25');
     await form.getByLabel('Price entry',{exact:true}).selectOption('selling');
     await form.getByLabel('Selling price',{exact:true}).fill('399');
+    await form.getByRole('button',{name:'Add to Offers',exact:true}).click();
+    await form.getByRole('button',{name:'Add New arrival',exact:true}).click();
     await form.getByLabel('Quantity',{exact:true}).fill('3');
     const fixture=await sharp({create:{width:120,height:110,channels:3,background:'#af624f'}}).png().toBuffer();
     const [selection]=await Promise.all([admin.waitForEvent('filechooser'),form.getByRole('button',{name:'Upload image',exact:true}).first().click()]);
@@ -1296,10 +1298,22 @@ test('uniform cards, sticky product close controls, and compact theme-aware foot
     const footer=page.locator('.store-footer');
     assert.ok((await footer.boundingBox()).height<410);
     await footer.scrollIntoViewIfNeeded();
+    const docGap=await page.evaluate(()=>document.documentElement.scrollHeight-(globalThis.scrollY+document.querySelector('.store-footer').getBoundingClientRect().bottom));
+    assert.ok(docGap<=2,'Unexpected gap below footer: '+docGap);
     await capture(page,'light-footer');
     await page.getByRole('button',{name:'Change theme'}).click();
     await footer.scrollIntoViewIfNeeded();
     await capture(page,'dark-footer');
+    await page.evaluate(()=>globalThis.scrollTo(0,0));
+    await page.locator('#categories .category-card').first().click();
+    const pagedGrid=page.locator('#products .showroom-grid-paginated');
+    await pagedGrid.waitFor({state:'visible'});
+    const desktopCols=await pagedGrid.evaluate(el=>{
+      const s=getComputedStyle(el);
+      return { cols:s.gridTemplateColumns.split(' ').length, overflowX:el.scrollWidth-el.clientWidth };
+    });
+    assert.equal(desktopCols.cols,4);
+    assert.ok(desktopCols.overflowX<=1,'Paginated grid overflowed horizontally: '+desktopCols.overflowX);
   }finally{await page.close();}
 });
 

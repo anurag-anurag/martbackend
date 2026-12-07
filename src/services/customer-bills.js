@@ -1,17 +1,20 @@
 import { indianMobile } from '../../Shared/shopping.mjs';
-import { Payment, Sale, ShoppingRequest, StoreSettings } from '../models.js';
+import { Customer, Payment, Sale, ShoppingRequest, StoreSettings } from '../models.js';
 import { requireThat } from '../domain.js';
 import { requestedState,liveRequestStates } from '../constants/experience.js';
 import { verifiedCustomer } from '../auth.js';
 import { ownedRequestScope, requestDeadline } from './shopping-requests.js';
 
 export async function billScope(req) {
-  const account=await verifiedCustomer(req);
-  const number=account&&indianMobile(req.session.verifiedMobile);
   const filters=[];
-  if(number)filters.push({'buyer.mobile':{$in:['+91'+number,'91'+number,number,'0'+number]}},
-    {customer:account.id,'buyer.mobile':{$in:['',null]}});
-  if(req.session.billDevice)filters.push({billDevice:req.session.billDevice});
+  if(req.user?.role==='Customer'){
+    const account=await Customer.findOne({user:req.user.id,status:{$ne:'archived'}}).select('_id phone verifiedMobile').lean()
+      || await verifiedCustomer(req);
+    const number=indianMobile(req.session?.verifiedMobile||req.session?.shoppingMobile||account?.verifiedMobile||account?.phone);
+    if(number)filters.push({'buyer.mobile':{$in:['+91'+number,'91'+number,number,'0'+number]}});
+    if(account)filters.push({customer:account._id});
+  }
+  if(req.session?.billDevice)filters.push({billDevice:req.session.billDevice});
   return filters.length?{$or:filters}:{_id:null};
 }
 

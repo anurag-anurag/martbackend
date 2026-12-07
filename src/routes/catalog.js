@@ -3,7 +3,7 @@ import { Router } from 'express';
 import { allow, STAFF, STOCK } from '../auth.js';
 import { limit } from '../middlewares/http.js';
 import { listCatalogueCategories, listCategories, createCategory, updateCategory, archiveCategory } from '../controllers/categories.js';
-import { searchCatalogue, getCatalogueProduct, listProducts, getProduct, nextProductSku, scanProduct, exportProducts, importProducts, bulkProducts, createProduct, updateProduct, archiveProduct } from '../controllers/products.js';
+import { searchCatalogue, getCatalogueProduct, listProducts, getProduct, nextProductSku, scanProduct, exportProducts, importProducts, bulkProducts, createProduct, updateProduct, archiveProduct, deleteProduct } from '../controllers/products.js';
 import { speechAudio, translateAdminText } from '../controllers/speech.js';
 
 export const catalog = Router();
@@ -29,3 +29,4 @@ catalog.post('/admin/products/bulk', allow(...STOCK), bulkProducts);
 catalog.post('/admin/products', allow(...STOCK), createProduct);
 catalog.put('/admin/products/:id', allow(...STOCK), updateProduct);
 catalog.delete('/admin/products/:id', allow(...STOCK), archiveProduct);
+catalog.delete('/admin/products/:id/permanent', allow(...STOCK), deleteProduct);

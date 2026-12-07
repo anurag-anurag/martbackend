@@ -58,8 +58,8 @@ export const product = z.object({
   category: id, subcategory: id.nullable().optional(), brand: string().optional(), description: string(5000).optional(),
   tags: z.array(required(50)).max(16).optional(), searchKeywords: z.array(required(65)).max(16).optional(),
   images: z.array(image).max(10).optional(), spinImages:z.array(image).max(36).optional(),
-  modelPath:z.string().max(250).regex(/^\/((media\/models)|uploads)\/[A-Za-z0-9._-]+\.(glb|gltf)$/).or(z.literal('')).optional(), modelIllustrative:z.boolean().optional(), unit: required(40), purchasePrice: money.optional(),
-  pricingMode:z.literal('selling').optional(),offerTitle:string(80).optional(),offerStart:z.iso.date().or(z.literal('')).optional(),offerEnd:z.iso.date().or(z.literal('')).optional(),
+  modelPath:z.string().max(250).regex(/^\/((media\/models)|uploads)\/[A-Za-z0-9._-]+\.(glb|gltf)$/).or(z.literal('')).optional(), modelIllustrative:z.boolean().optional(), unit: required(40), netQuantity: z.number().positive().max(1_000_000).nullable().optional(), netUnit: z.enum(['ml','L','g','kg','pcs','']).optional(), purchasePrice: money.optional(),
+  pricingMode:z.literal('selling').optional(),offerTitle:string(80).optional(),offerStart:z.iso.date().or(z.literal('')).optional(),offerEnd:z.iso.date().or(z.literal('')).optional(),inOffer:z.boolean().optional(),
   price: money, mrp: money.optional(), discount: rate.optional(), tax: rate.optional(),
   threshold: z.number().int().min(0).max(1_000_000).optional(), supplier: id.nullable().optional(),
   variants: z.array(z.object({ key: required(36).regex(/^[a-zA-Z0-9_-]+$/).refine(key => key !== 'base','The variant key base is reserved.'), name: required(), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).or(z.literal('')).optional(), barcode: string(60).optional(), price: money.optional() }).strict()).max(30).optional(),
@@ -70,10 +70,13 @@ export const product = z.object({
   sellingUnits: z.array(sellingUnitSchema).max(20).optional(),
   quantityRules: z.array(quantityRuleSchema).max(40).optional(),
   unitSettings: z.object({ showPackSavings: z.boolean().optional(), showOfferSuggestions: z.boolean().optional(), customerUnitSelection: z.boolean().optional() }).strict().optional(),
-  status: z.enum(['active','draft','archived']).optional(), featured: z.boolean().optional(),
+  status: z.enum(['active','draft','archived']).optional(), featured: z.boolean().optional(), newArrival: z.boolean().optional(),
 }).strict().superRefine((value, ctx) => {
   if (value.mrp && value.mrp < value.price) ctx.addIssue({ code: 'custom', message: 'MRP cannot be below selling price.', path: ['mrp'] });
+  if (value.netQuantity != null && !value.netUnit) ctx.addIssue({ code: 'custom', message: 'Select size unit (ml, L, g, kg, pcs).', path: ['netUnit'] });
+  if (value.netUnit && (value.netQuantity === undefined || value.netQuantity === null)) ctx.addIssue({ code: 'custom', message: 'Enter pack size / net quantity.', path: ['netQuantity'] });
   if((value.offerStart||value.offerEnd||value.offerTitle) && (value.pricingMode!=='selling'||!(value.mrp>value.price)))ctx.addIssue({code:'custom',path:['offerStart'],message:'An offer needs a selling price below MRP.'});
+  if(value.inOffer && !(value.mrp>value.price) && !(value.quantityOffersEnabled && value.quantityRules?.length))ctx.addIssue({code:'custom',path:['mrp'],message:'An offer needs a selling price below MRP or an active quantity offer.'});
   if(value.offerStart&&value.offerEnd&&value.offerStart>value.offerEnd)ctx.addIssue({code:'custom',path:['offerEnd'],message:'Offer end must be on or after the start date.'});
   const variants = value.variants || [];
   const units = value.sellingUnits || [];

@@ -119,7 +119,7 @@ export async function catalogue(data,policy,zone,signal) {
   if(data.photos==='only')filter.images={$regex:/^\/uploads\/.+\.(?:jpg|jpeg|png|webp)$/i};
   if(data.mode==='featured')filter.featured=true;
   if(data.mode==='offers'&&policy.offers===false)return {items:[],total:0,page:data.page};
-  if(data.mode==='new')filter.createdAt={$gte:new Date(Date.now()-30*86400000)};
+  if(data.mode==='new')filter.newArrival=true;
   if(data.mode==='trending')filter.sold={$gt:0};
   const key=data.sort==='featured' && data.mode==='trending'?'trending':data.sort;
   const order=key==='price-asc'?{effective:1}:key==='price-desc'?{effective:-1}:key==='discount-desc'?{offerPercent:-1}:sorts[key];
@@ -134,7 +134,21 @@ export async function catalogue(data,policy,zone,signal) {
   const priceFilter={...(data.min!==undefined&&{$gte:data.min}),...(data.max!==undefined&&{$lte:data.max})};
   const priceStages=[{$set:{effective}},{$set:{offerPercent:{$cond:[{$gt:[mrp,'$effective']},{$divide:[{$subtract:[mrp,'$effective']},mrp]},0]}}}];
   if(Object.keys(priceFilter).length)priceStages.push({$match:{effective:priceFilter}});
-  if(data.mode==='offers')priceStages.push({$match:{offerPercent:{$gt:0}}});
+  if(data.mode==='offers')priceStages.push({$match:{
+    $and:[
+      {$or:[
+        {inOffer:true},
+        {offerTitle:{$nin:[null,'']}},
+        {offerStart:{$nin:[null,'']}},
+        {offerEnd:{$nin:[null,'']}},
+        {$and:[{quantityOffersEnabled:true},{'quantityRules.0':{$exists:true}}]},
+      ]},
+      {$or:[
+        {offerPercent:{$gt:0}},
+        {$and:[{quantityOffersEnabled:true},{'quantityRules.0':{$exists:true}}]},
+      ]},
+    ],
+  }});
   const base=[{$match:filter},{$project:fields},...priceStages];
   const stock=[...availabilityStages(),{$match:stockFilter(policy,data.availability)}];
   const skip=(data.page-1)*data.limit;

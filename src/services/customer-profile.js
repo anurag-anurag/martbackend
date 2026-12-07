@@ -1,3 +1,4 @@
+import { indianMobile } from '../../Shared/shopping.mjs';
 import { Customer, Product, Sale, User } from '../models.js';
 import { audit, transaction } from '../db.js';
 import { requireThat } from '../domain.js';
@@ -32,7 +33,9 @@ export async function writeProfile(row,{ shoppingItems, ...lists }) {
   return readProfile(row);
 }
 export async function readCustomerAccount(row, verified) {
-  const sales = verified ? await Sale.find({customer:row.id}).select('number createdAt total invoice.currency items.name items.quantity items.unit').sort({createdAt:-1}).limit(30).lean() : [];
+  const mobile=indianMobile(row.verifiedMobile||row.phone);
+  const match={$or:[{customer:row._id},...(mobile?[{'buyer.mobile':{$in:['+91'+mobile,'91'+mobile,mobile,'0'+mobile]}}]:[])]};
+  const sales = verified ? await Sale.find(match).select('number createdAt total invoice.currency items.name items.quantity items.unit').sort({createdAt:-1}).limit(100).lean() : [];
   return { name:row.name,email:row.email,phone:row.phone || '',mobileVerified:verified,sales };
 }
 export async function updateCustomerAccount(actor,data) {
