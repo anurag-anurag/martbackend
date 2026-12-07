@@ -3,7 +3,7 @@ import { Payment, Sale, ShoppingRequest, StoreSettings } from '../models.js';
 import { requireThat } from '../domain.js';
 import { requestedState,liveRequestStates } from '../constants/experience.js';
 import { verifiedCustomer } from '../auth.js';
-import { requestAccessDigest,requestDeadline } from './shopping-requests.js';
+import { ownedRequestScope, requestDeadline } from './shopping-requests.js';
 
 export async function billScope(req) {
   const account=await verifiedCustomer(req);
@@ -16,14 +16,7 @@ export async function billScope(req) {
 }
 
 export async function getOwnedRequest(req,code) {
-  const account=await verifiedCustomer(req);
-  const access=req.get('x-shopping-access');
-  const scope=[];
-  if(account)scope.push({customer:account.id});
-  if(req.session?.billDevice)scope.push({billDevice:req.session.billDevice});
-  if(typeof access==='string'&&/^[\w-]{43}$/.test(access))scope.push({
-    accessDigest:requestAccessDigest(access),accessExpiresAt:{$gt:new Date()},
-  });
+  const scope=await ownedRequestScope(req);
   requireThat(scope.length,404,'Shopping document is unavailable.');
   const row=await ShoppingRequest.findOne({code,$or:scope}).lean();
   requireThat(row,404,'Shopping document is unavailable.');
@@ -33,8 +26,8 @@ export async function getOwnedRequest(req,code) {
 export function requestDocument(row) {
   return {code:row.code,createdAt:row.createdAt,currency:row.currency||'INR',
     status:liveRequestStates.includes(row.status)&&requestDeadline(row)<=new Date()?'expired':requestedState(row.status),
-    estimatedTotal:row.estimatedTotal,items:row.items.map(item=>({
-      name:item.name,sellUnit:item.sellUnit,sellUnitName:item.sellUnitName,sellQuantity:item.sellQuantity,conversion:item.conversion,appliedOffer:item.appliedOffer,quantity:item.quantity,unitPrice:item.quotedUnit,total:item.quotedTotal,
+    estimatedTotal:row.estimatedTotal,originalTotal:row.originalTotal,totalSavings:row.totalSavings,items:row.items.map(item=>({
+      name:item.name,variant:item.variant||'',sellUnit:item.sellUnit,sellUnitName:item.sellUnitName,sellQuantity:item.sellQuantity,conversion:item.conversion,appliedOffer:item.appliedOffer,quantity:item.quantity,unitPrice:item.quotedUnit,originalUnit:item.quotedMrp,discount:Math.max(item.quotedDiscount||0,item.quotedSavings||0),total:item.quotedTotal,
     }))};
 }
 

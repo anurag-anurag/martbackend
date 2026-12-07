@@ -1,9 +1,9 @@
 import { indianMobile } from '../../Shared/shopping.mjs';
-import { priceLine,retailDay } from '../../Shared/pricing.mjs';
+import { effectiveStockVariant,priceLine,retailDay } from '../../Shared/pricing.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import QRCode from 'qrcode';
 import { Customer,Product, ShoppingRequest,StoreSettings } from '../models.js';
-import { customerFor } from '../auth.js';
+import { customerFor, verifiedCustomer } from '../auth.js';
 import { audit,transaction } from '../db.js';
 import { escapeRegex,fingerprint,requireThat } from '../domain.js';
 import { liveRequestStates,requestedState } from '../constants/experience.js';
@@ -49,7 +49,7 @@ export async function quoteItems(items,taxEnabled,{session,zone,policy}={}) {
     const validSellUnit=!sellUnit||(unitPolicy.multiUnitSelling!==false&&product?.multiUnitEnabled===true&&product?.sellingUnits?.some(u=>u.key===sellUnit&&u.active!==false));
     const valid=!!product && (!item.variant || !!variant) && validSellUnit;
     const quoted=valid?priceLine(product,item.variant,sellQuantity,taxEnabled?product.tax:0,0,day,{sellUnit,unitQuantity:sellQuantity,policy:unitPolicy}):null;
-    const variantKey=item.variant||'base';
+    const variantKey=effectiveStockVariant(product,item.variant)||'base';
     const baseAvailable=product?.stock?.[variantKey]||0;
     let available=baseAvailable;
     if(valid&&product.sealedPackTracking){
@@ -86,7 +86,7 @@ async function checkedQuote(grouped,store,session,zone) {
     requireThat(item.active && categories.has(String(product.category)) && (!product.subcategory || categories.has(String(product.subcategory))),404,'An item is no longer in the catalogue.');
     validateUnit(product,item.sellQuantity,item.variant,item.sellUnit||'');
     requireThat(item.available>=item.sellQuantity,409,item.name+' no longer has enough stock.');
-    const key=item.product+':'+(item.variant||'');
+    const key=item.product+':'+effectiveStockVariant(product,item.variant||'');
     baseRequested.set(key,(baseRequested.get(key)||0)+item.quantity);
     requireThat(item.baseAvailable>=baseRequested.get(key),409,item.name+' no longer has enough stock.');
   }
@@ -96,6 +96,28 @@ export async function validateBag(items,user,zone) {
   const store=await StoreSettings.findOne({key:'store'}).lean();
   allowShopping(experienceOf(store),user);
   await checkedQuote(groupItems(items),store,null,zone);
+}
+function assignRequestQuote(quote) {
+  return {
+    items: quote.map(({product,variant,sellUnit,sellUnitName,sellQuantity,conversion,appliedOffer,quantity,name,sellingPrice,total,discount,savings,originalUnit})=>({
+      product,variant,sellUnit,sellUnitName,sellQuantity,conversion,appliedOffer,quantity,name,quotedUnit:sellingPrice,quotedTotal:total,quotedDiscount:discount,quotedSavings:savings,quotedMrp:originalUnit,
+    })),
+    estimatedTotal: quote.reduce((sum,item)=>sum+item.total,0),
+    pricingFingerprint: quoteSignature(quote),
+    originalTotal: quote.reduce((sum,item)=>sum+item.original,0),
+    totalSavings: quote.reduce((sum,item)=>sum+item.savings,0),
+  };
+}
+export async function ownedRequestScope(req) {
+  const account=await verifiedCustomer(req);
+  const access=req.get('x-shopping-access');
+  const scope=[];
+  if(account)scope.push({customer:account.id});
+  if(req.session?.billDevice)scope.push({billDevice:req.session.billDevice});
+  if(typeof access==='string'&&/^[\w-]{43}$/.test(access))scope.push({
+    accessDigest:requestAccessDigest(access),accessExpiresAt:{$gt:new Date()},
+  });
+  return scope;
 }
 export async function createShoppingRequest({items,contact},user,zone,shoppingContact) {
   const grouped=groupItems(items);
@@ -109,18 +131,60 @@ export async function createShoppingRequest({items,contact},user,zone,shoppingCo
     const customer=shoppingContact?null:await customerFor(user);
     const identity=requestContact(shoppingContact?undefined:contact,customer||shoppingContact,policy);
     const quote=await checkedQuote(grouped,store,session,zone);
-    const [request]=await ShoppingRequest.create([{code:randomBytes(12).toString('hex').toUpperCase(),status:'pending',customer:customer?._id,contact:identity,
+    const [request]=await ShoppingRequest.create([{code:randomBytes(5).toString('hex').toUpperCase(),status:'pending',customer:customer?._id,contact:identity,
       billDevice:shoppingContact?.billDevice,
       accessDigest:requestAccessDigest(access),accessExpiresAt:new Date(Date.now()+24*60*60000),qrIssued:policy.qrCheckout,
-      items:quote.map(({product,variant,sellUnit,sellUnitName,sellQuantity,conversion,appliedOffer,quantity,name,sellingPrice,total,discount,savings,originalUnit})=>({product,variant,sellUnit,sellUnitName,sellQuantity,conversion,appliedOffer,quantity,name,quotedUnit:sellingPrice,quotedTotal:total,quotedDiscount:discount,quotedSavings:savings,quotedMrp:originalUnit})),
-      expiresAt:new Date(Date.now()+policy.requestExpirationMinutes*60000),
-      estimatedTotal:quote.reduce((sum,item)=>sum+item.total,0),pricingFingerprint:quoteSignature(quote),
-      originalTotal:quote.reduce((sum,item)=>sum+item.original,0),totalSavings:quote.reduce((sum,item)=>sum+item.savings,0),currency:store.currency,
+      expiresAt:new Date(Date.now()+policy.requestExpirationMinutes*60000),currency:store.currency,
+      ...assignRequestQuote(quote),
     }],{session});
     return {request,policy};
   });
   return {ticket:{...publicRequest(row.request,row.policy),access,qr:row.policy.qrCheckout?await QRCode.toDataURL(row.request.code,{margin:4,width:384,errorCorrectionLevel:'M'}):undefined},
     staffEstimate:row.request.estimatedTotal,contact:row.request.contact};
+}
+export async function appendCustomerRequestItems(req,code,items,zone) {
+  await expireRequests();
+  const scope=await ownedRequestScope(req);
+  requireThat(scope.length,404,'Shopping request not found.');
+  const row=await transaction(async session=>{
+    const store=await StoreSettings.findOneAndUpdate({key:'store','customerExperience.mode':'shopping'},{$inc:{requestRevision:1}},{new:true,session});
+    requireThat(store,403,'Shopping requests are disabled in Showroom Mode.');
+    const policy=experienceOf(store);
+    allowShopping(policy,req.user);
+    const request=await ShoppingRequest.findOne({code,$or:scope,status:{$in:liveRequestStates},...liveWindow()}).session(session);
+    requireThat(request,409,'This QR pass has already been billed, cancelled, or expired. Generate a new one.');
+    const existingItems=request.items.map(item=>({
+      product:String(item.product),variant:item.variant||'',sellUnit:item.sellUnit||'',quantity:item.sellQuantity??item.quantity,
+    }));
+    const merged=groupItems([...existingItems,...items]);
+    requireThat(merged.length<=80,422,'Shopping pass cannot exceed 80 items.');
+    const quote=await checkedQuote(merged,store,session,zone);
+    Object.assign(request,assignRequestQuote(quote));
+    const extended=new Date(Date.now()+policy.requestExpirationMinutes*60000);
+    if(!request.expiresAt||extended>request.expiresAt)request.expiresAt=extended;
+    await request.save({session});
+    return {request,policy};
+  });
+  return {ticket:publicRequest(row.request,row.policy),staffEstimate:row.request.estimatedTotal,contact:row.request.contact};
+}
+export async function updateAdminRequestItems(id,items,actor,zone) {
+  await expireRequests();
+  const grouped=groupItems(items);
+  const {request,quote}=await transaction(async session=>{
+    const store=await StoreSettings.findOne({key:'store'}).lean();
+    const request=await ShoppingRequest.findOne({_id:id,status:{$in:liveRequestStates},...liveWindow()}).session(session);
+    requireThat(request,409,'This shopping request is unavailable, expired, or already billed.');
+    const quote=await checkedQuote(grouped,store,session,zone);
+    Object.assign(request,assignRequestQuote(quote));
+    request.assignedTo=actor;
+    await request.save({session});
+    await audit(actor,'update-items','shopping-request',request.id,{count:request.items.length},session);
+    return {request,quote};
+  });
+  const quoteKey=quoteSignature(quote);
+  const customer=request.customer?await Customer.findById(request.customer).select('name phone').lean():null;
+  return {...staffRecord({...request.toObject(),customer}),quote:quoteKey,priceChanged:false,
+    items:quote.map(({itemProduct,...item})=>({...item,productDetails:itemProduct||null}))};
 }
 export const requestAccessDigest=value=>createHash('sha256').update(value).digest('hex');
 export function publicRequest(row,policy) {

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { getConfig } from '../src/config.js';
 import { internationalMobile,whatsappChatLink } from '../Shared/whatsapp.mjs';
-import { dateKey,escapeRegex,lineCost,lineTotals,localDayStart,prorate,share,summary,windowOf } from '../src/domain.js';
+import { dateKey,escapeRegex,invoiceCode,lineCost,lineTotals,localDayStart,prorate,share,summary,windowOf } from '../src/domain.js';
 import { formatSku, parseSgsSequence } from '../src/services/sku.js';
 import { splitSpeechChunks } from '../src/services/speech.js';
 
@@ -185,4 +185,10 @@ test('speech chunking splits bilingual Hindi and English text cleanly within TTS
   const chunks = splitSpeechChunks(sample, 175);
   assert.ok(chunks.length >= 2);
   assert.ok(chunks.every((chunk) => chunk.length > 0 && chunk.length <= 175));
+});
+
+test('invoice code stays concise at 12 characters with prefix and month tag', () => {
+  const code = invoiceCode('SM', '2026-12-07');
+  assert.equal(code.length, 12);
+  assert.match(code, /^SM-2612[0-9A-Z]{5}$/);
 });

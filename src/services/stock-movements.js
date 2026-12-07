@@ -112,7 +112,19 @@ export async function removeStock(product, line, context) {
   if (context.type === 'sale') Object.assign(eligible, sellableFilter());
   if (context.type === 'expiry') eligible.expiresAt = { $ne: null, $lte: new Date() };
   if (line.batchId) eligible._id = line.batchId;
-  const batches = await InventoryBatch.find(eligible).sort({ expiresAt: 1, createdAt: 1 }).session(context.session);
+  let stockVariant = line.variant || '';
+  let batches = await InventoryBatch.find(eligible).sort({ expiresAt: 1, createdAt: 1 }).session(context.session);
+  if (
+    context.type === 'sale' &&
+    !line.batchId &&
+    line.variant &&
+    batches.length === 0 &&
+    product.variants?.some(v => v.key === line.variant && v.color)
+  ) {
+    stockVariant = '';
+    batches = await InventoryBatch.find({ ...eligible, variant: '' }).sort({ expiresAt: 1, createdAt: 1 }).session(context.session);
+  }
+  const stockLine = stockVariant === (line.variant || '') ? line : { ...line, variant: stockVariant };
   batches.sort((a, b) => (a.expiresAt ? +a.expiresAt : Infinity) - (b.expiresAt ? +b.expiresAt : Infinity));
 
   const sealedPackSale = product.sealedPackTracking === true && context.type === 'sale';
@@ -143,7 +155,7 @@ export async function removeStock(product, line, context) {
       remaining -= count;
       cost += usedCost;
       await batch.save({ session: context.session });
-      await movement(product, line, batch, -count, usedCost, context);
+      await movement(product, stockLine, batch, -count, usedCost, context);
       allocations.push({ batch: batch.id, quantity: count });
     }
   } else if (sealedPackSale) {
@@ -161,7 +173,7 @@ export async function removeStock(product, line, context) {
       remaining -= count;
       cost += usedCost;
       await batch.save({ session: context.session });
-      await movement(product, line, batch, -count, usedCost, context);
+      await movement(product, stockLine, batch, -count, usedCost, context);
       allocations.push({ batch: batch.id, quantity: count });
     }
   } else {
@@ -177,7 +189,7 @@ export async function removeStock(product, line, context) {
       remaining -= count;
       cost += usedCost;
       await batch.save({ session: context.session });
-      await movement(product, line, batch, -count, usedCost, context);
+      await movement(product, stockLine, batch, -count, usedCost, context);
       allocations.push({ batch: batch.id, quantity: count });
     }
   }

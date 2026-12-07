@@ -10,6 +10,14 @@ export const requireThat = (test, status, message) => {
   if (!test) throw new HttpError(status, message);
 };
 export const publicId = () => crypto.randomBytes(7).toString('hex').toUpperCase();
+export const shortCode = (len = 5) => Array.from({ length: len }, () => crypto.randomInt(0, 36).toString(36).toUpperCase()).join('');
+export const invoiceCode = (prefix = 'SM', yyyymmdd = '') => {
+  const cleanPrefix = String(prefix || 'SM').trim() || 'SM';
+  const digits = String(yyyymmdd).replaceAll('-', '');
+  const yymm = digits.slice(2, 6);
+  const randLen = Math.max(4, 12 - cleanPrefix.length - 1 - yymm.length);
+  return `${cleanPrefix}-${yymm}${shortCode(randLen)}`;
+};
 export const fingerprint = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const equalId = (a, b) => String(a) === String(b);
 export const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

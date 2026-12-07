@@ -348,7 +348,7 @@ test('tablet kiosk supports theme persistence, Hindi, customer session and a req
   assert.equal(await page.getByLabel('Customer full name').inputValue(),customer.name);
   await page.getByRole('button',{name:'Create shopping pass'}).click();
   await visible(page.getByRole('img',{name:'Shopping request QR code'}));
-  const code = await page.getByText(/^[0-9A-F]{24}$/).textContent();
+  const code = await page.getByText(/^[0-9A-F]{10}$/).textContent();
   const qr = await page.getByRole('img',{name:'Shopping request QR code'}).getAttribute('src');
   await capture(page,'shopping-bag-qr');
   const requestStock = await Product.findOne({sku:'BROWSER-RICE'});
@@ -787,7 +787,7 @@ test('Owner mode changes reach open kiosks and preserve an existing bag',{timeou
     await bag.click();
     await kiosk.getByRole('button',{name:'Generate shopping request'}).click();
     await kiosk.getByRole('button',{name:'Create shopping pass'}).click();
-    await visible(kiosk.getByText(/^[A-F0-9]{24}$/));
+    await visible(kiosk.getByText(/^[A-F0-9]{10}$/));
     assert.equal(await kiosk.getByRole('img',{name:'Shopping request QR code'}).count(),0);
     assert.equal((await Product.findOne({sku:'BROWSER-RICE'})).quantity,3000);
     await visible(owner.getByRole('heading',{name:'Customer Experience'}));
@@ -1072,7 +1072,7 @@ test('guest login reminder, bag transfer, private pass, automatic POS and tablet
     await visible(pass.getByRole('img',{name:'Shopping request QR code'}));
     await visible(pass.getByText('+91 ••••••3210',{exact:true}));
     assert.equal(await pass.getByText('9876543210',{exact:true}).count(),0);
-    const reference=await pass.getByText(/^[0-9A-F]{24}$/).textContent();
+    const reference=await pass.getByText(/^[0-9A-F]{10}$/).textContent();
     await capture(kiosk,'guest-shopping-pass');
     await downloadBill(kiosk,pass.getByRole('button',{name:'Download Shopping Summary'}),'shopping-summary');
     await kiosk.evaluate(()=>{globalThis.print=()=>{document.body.dataset.printed='yes';};});

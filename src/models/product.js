@@ -3,6 +3,7 @@ import { oid, str, integer, req, embedded, model } from './schema.js';
 export const ProductVariant = embedded({
   key: str(req),
   name: str(req),
+  color: str(),
   barcode: str(),
   price: integer({ default: undefined }),
 });

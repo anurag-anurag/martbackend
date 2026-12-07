@@ -44,6 +44,13 @@ const ruleActiveOn = (rule, day) =>
   (!rule.startDate || rule.startDate <= day) &&
   (!rule.endDate || rule.endDate >= day);
 
+export const effectiveStockVariant = (product, variant = '') => {
+  if (!variant) return '';
+  const match = product?.variants?.find(row => row.key === variant);
+  if (match?.color && !(product?.stock?.[variant] > 0) && (product?.stock?.base || 0) > 0) return '';
+  return variant;
+};
+
 export function baseUnitQuote(product, variant = '', day = retailDay()) {
   const variantPrice = product.variants?.find(row => row.key === variant)?.price;
   const base = variantPrice ?? product.price;

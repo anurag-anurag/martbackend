@@ -5,7 +5,7 @@ import { audit, transaction } from '../db.js';
 import { requireThat, sellableFilter } from '../domain.js';
 import * as v from '../validation.js';
 import { allocateNextSku, ensureSkuCounter, syncSkuCounterFor } from './sku.js';
-import { addStock } from './stock-movements.js';
+import { addStock, removeStock } from './stock-movements.js';
 
 export const activeProductFields = 'sku barcode scanCodes name nameHi category subcategory brand description tags searchKeywords images modelPath modelSource modelIllustrative spinImages unit price mrp discount pricingMode offerTitle offerStart offerEnd tax variants multiUnitEnabled autoPackPricing quantityOffersEnabled sealedPackTracking sellingUnits quantityRules unitSettings status featured sold createdAt';
 
@@ -97,7 +97,7 @@ export function closeEnough(a, b) {
   return true;
 }
 
-export async function saveProduct(data,key,opening,actor) {
+export async function saveProduct(data,key,opening,actor,variantStocks) {
   if (!key) await ensureSkuCounter();
   return transaction(async session => {
     const row = key ? await Product.findById(key).session(session) : new Product();
@@ -120,7 +120,30 @@ export async function saveProduct(data,key,opening,actor) {
     if(Object.hasOwn(clean,'modelPath') && clean.modelPath!==row.modelPath)row.modelSource='manual';
     row.set(clean);
     await row.save({ session });
-    if (opening) await addStock(row,{ ...opening,variant:'' },{ session,actor:actor,type:'opening',reason:'Initial product stock' });
+    if (opening && (opening.quantity > 0 || opening.packs?.some(p => p.count > 0))) {
+      await addStock(row, { ...opening, variant: '' }, { session, actor, type: 'opening', reason: 'Initial product stock' });
+    }
+    if (opening?.variantStocks?.length) {
+      for (const vs of opening.variantStocks) {
+        await addStock(
+          row,
+          { quantity: vs.quantity, variant: vs.variant, batch: opening.batch, manufacturedAt: opening.manufacturedAt, expiresAt: opening.expiresAt },
+          { session, actor, type: 'opening', reason: 'Initial shade stock' },
+        );
+      }
+    }
+    if (key && variantStocks?.length) {
+      for (const vs of variantStocks) {
+        const currentBatches = await InventoryBatch.find({ product: row.id, variant: vs.variant, quantity: { $gt: 0 }, ...sellableFilter() }).select('quantity').session(session).lean();
+        const currentQty = currentBatches.reduce((sum, batch) => sum + batch.quantity, 0);
+        const delta = vs.quantity - currentQty;
+        if (delta > 0) {
+          await addStock(row, { quantity: delta, variant: vs.variant }, { session, actor, type: 'adjustment', reason: 'Updated shade stock' });
+        } else if (delta < 0) {
+          await removeStock(row, { quantity: -delta, variant: vs.variant }, { session, actor, type: 'adjustment', reason: 'Updated shade stock' });
+        }
+      }
+    }
     await audit(actor, key ? 'update' : 'create', 'product', row.id, {}, session);
     return row;
   });

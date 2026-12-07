@@ -62,7 +62,7 @@ export const product = z.object({
   pricingMode:z.literal('selling').optional(),offerTitle:string(80).optional(),offerStart:z.iso.date().or(z.literal('')).optional(),offerEnd:z.iso.date().or(z.literal('')).optional(),
   price: money, mrp: money.optional(), discount: rate.optional(), tax: rate.optional(),
   threshold: z.number().int().min(0).max(1_000_000).optional(), supplier: id.nullable().optional(),
-  variants: z.array(z.object({ key: required(36).regex(/^[a-zA-Z0-9_-]+$/).refine(key => key !== 'base','The variant key base is reserved.'), name: required(), barcode: string(60).optional(), price: money.optional() }).strict()).max(30).optional(),
+  variants: z.array(z.object({ key: required(36).regex(/^[a-zA-Z0-9_-]+$/).refine(key => key !== 'base','The variant key base is reserved.'), name: required(), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).or(z.literal('')).optional(), barcode: string(60).optional(), price: money.optional() }).strict()).max(30).optional(),
   multiUnitEnabled: z.boolean().optional(),
   autoPackPricing: z.boolean().optional(),
   quantityOffersEnabled: z.boolean().optional(),
@@ -92,6 +92,7 @@ export const product = z.object({
 });
 const item = z.object({ product: id, variant: string(36).default(''), sellUnit: string(36).default(''), quantity });
 export const shopping = z.object({contact:z.object({name:string(120).optional(),mobile:string(40).optional()}).strict().optional(), items: z.array(item.strict()).min(1).max(80) }).strict();
+export const shoppingItems = z.object({ items: z.array(item.strict()).min(1).max(80) }).strict();
 export const tender = z.object({ method: z.enum(PAYMENT_METHODS), amount: money.positive(), reference: string(150).optional() }).strict();
 export const sale = z.object({
   key: z.uuid(), customer: id.optional(), request: id.optional(), quote:z.string().regex(/^[a-f0-9]{64}$/).optional(),

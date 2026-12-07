@@ -19,7 +19,16 @@ export function attachLive(app,server,config) {
   io.on('connection',socket => {
     const { id,role,sessionId,expiry } = socket.data.identity;
     socket.join(['role:' + role,'user:' + id,'session:' + sessionId]);
-    const timer = setTimeout(() => socket.disconnect(true),Math.max(0,expiry - Date.now()));
+    let timer;
+    const scheduleExpiry = () => {
+      const remaining = Math.max(0, expiry - Date.now());
+      if (remaining === 0) {
+        socket.disconnect(true);
+        return;
+      }
+      timer = setTimeout(scheduleExpiry, Math.min(remaining, 2147483647));
+    };
+    scheduleExpiry();
     socket.on('disconnect',() => clearTimeout(timer));
   });
   return io;

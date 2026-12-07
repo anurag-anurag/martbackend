@@ -39,7 +39,7 @@ export function publicUser(user, session={}) {
   return { _id: user.id, name: user.name, email: user.passwordlessOnly ? undefined : user.email, role: user.role,
     ...(user.role==='Customer'&&{mobileVerified:!!session.verifiedMobile}), permissions: { reports:canReport(user),returns:canReturn(user) }, notifications: user.notifications };
 }
-export const PERSISTENT_SESSION_MS = 365 * 24 * 3600000;
+export const PERSISTENT_SESSION_MS = 20 * 24 * 3600000;
 
 export async function beginSession(user, res, config, {verifiedMobile,shoppingName,shoppingMobile,billDevice}={}) {
   const duration = PERSISTENT_SESSION_MS;
@@ -76,7 +76,7 @@ export const socketToken = headers => {
   })));
   return stored[cookies.staff] || stored[cookie];
 };
-export const sessionMiddleware = config => async (req, _res, next) => {
+export const sessionMiddleware = config => async (req, res, next) => {
   const path=req.path;
   const hint=req.body?.portal || req.get('x-store-portal');
   const forced=path.startsWith('/admin/')?'staff':path.startsWith('/catalog/') || path.startsWith('/customer/') || ['/auth/register','/auth/activity'].includes(path)?'customer':null;
@@ -88,6 +88,12 @@ export const sessionMiddleware = config => async (req, _res, next) => {
     const result=await readSession(req.cookies[name],config);
     if(!result || requested && lane(result.user)!==requested)continue;
     req.user=result.user;req.session=result.session;req.sessionCookie=name;
+    if (result.session.expiresAt.getTime() - Date.now() < PERSISTENT_SESSION_MS - 5 * 24 * 3600000) {
+      const nextExpiry = new Date(Date.now() + PERSISTENT_SESSION_MS);
+      await Session.updateOne({ _id: result.session.id }, { $set: { expiresAt: nextExpiry } }).catch(() => {});
+      result.session.expiresAt = nextExpiry;
+      refreshSessionCookie(result.user, res, config, result.session.sessionId);
+    }
     break;
   }
   next();

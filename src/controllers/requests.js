@@ -2,7 +2,7 @@ import { billDeviceFor,SALES } from '../auth.js';
 import { Session } from '../models.js';
 import { reportFailure } from '../utils/operational-log.js';
 import { notify } from '../notifications.js';
-import { createShoppingRequest, validateBag, getPublicRequest, staffRequests, retrieveRequest,cancelShoppingRequest,requestHistory,requestRecord } from '../services/shopping-requests.js';
+import { appendCustomerRequestItems, createShoppingRequest, validateBag, getPublicRequest, staffRequests, retrieveRequest,cancelShoppingRequest,requestHistory,requestRecord, updateAdminRequestItems } from '../services/shopping-requests.js';
 import * as v from '../validation.js';
 import { z } from 'zod';
 import { maskedMobile } from '../../Shared/shopping.mjs';
@@ -25,6 +25,19 @@ export const createRequest=async (req,res)=>{
     customerName:name,maskedMobile:maskedMobile(contact.mobile),customerKind:contact.kind,
     message:name,requestCode:row.code,productCount:row.productCount,estimatedTotal:staffEstimate,roles:SALES}).catch(reportFailure('shopping request notification'));
   res.status(201).json(row);
+};
+export const updateCustomerRequestItems=async (req,res)=>{
+  const {items}=v.validate(v.shoppingItems,req.body);
+  const {ticket:row,staffEstimate,contact}=await appendCustomerRequestItems(req,v.validate(reference,req.params.code),items,req.app.get('zone'));
+  const name=contact.name||'Guest Customer';
+  await notify(req.app.get('io'),{key:'request:'+row.code+':'+Date.now(),kind:'shopping-request',title:'Shopping request updated',
+    customerName:name,maskedMobile:maskedMobile(contact.mobile),customerKind:contact.kind,
+    message:name,requestCode:row.code,productCount:row.productCount,estimatedTotal:staffEstimate,roles:SALES}).catch(reportFailure('shopping request update notification'));
+  res.json(row);
+};
+export const updateRequestItems=async (req,res)=>{
+  const {items}=v.validate(v.shoppingItems,req.body);
+  res.json(await updateAdminRequestItems(v.validate(v.id,req.params.id),items,req.user.id,req.app.get('zone')));
 };
 export const requestStatus=async (req,res)=>res.json(await getPublicRequest(v.validate(reference,req.params.code),req.experience));
 export const listRequests=async (req,res)=>res.json(await staffRequests({code:req.query.code?v.validate(reference,req.query.code):undefined,q:v.validate(v.string(120).optional(),req.query.q)}));

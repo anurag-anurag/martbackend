@@ -216,7 +216,7 @@ test('accounts, catalogue, stock, billing, receipts and reports share a real Mon
     const requests = (await cashierClient.get('/api/admin/requests').query({code:result.body.code}).expect(200)).body;
     requestId = requests[0]._id;
     assert.equal(requests[0].status,'pending');
-    assert.match(result.body.code,/^[A-F0-9]{24}$/);
+    assert.match(result.body.code,/^[A-F0-9]{10}$/);
     const reviewed=await cashierClient.post('/api/admin/requests/retrieve').send({code:result.body.code}).expect(200);
     assert.equal(reviewed.body.status,'retrieved');
     const processing=await cashierClient.post('/api/admin/requests/'+requestId+'/process').send({}).expect(200);
@@ -1105,4 +1105,91 @@ test('multi-unit selling, pack conversion, sealed packs, quantity rules, POS sca
       customerUnitSelection: true,
     },
   }).expect(200);
+
+  await ownerClient.put('/api/v1/admin/customer-experience').send({ ...experienceDefaults, mode: 'shopping', shoppingBag: true, guestShopping: true }).expect(200);
+  const nailPolish = (await ownerClient.post('/api/v1/admin/products').send({
+    category: shampoo.category,
+    name: 'Matte Nail Paint',
+    unit: 'piece',
+    price: 12000,
+    purchasePrice: 7000,
+    tax: 0,
+    variants: [
+      { key: 'rose-pink', name: 'Rose Pink', color: '#ec4899' },
+      { key: 'coral-peach', name: 'Coral Peach', color: '#f97316', price: 14000 },
+    ],
+    opening: { quantity: 5000, batch: 'SHADE-01' },
+  }).expect(201)).body;
+  assert.equal(nailPolish.quantity, 5000);
+
+  const shadeTicket = (await guestClient.post('/api/v1/catalog/requests').send({
+    contact: { name: 'Shade Buyer' },
+    items: [{ product: nailPolish._id, variant: 'rose-pink', quantity: 1000 }],
+  }).expect(201)).body;
+  assert.equal(shadeTicket.estimatedTotal, 12000);
+
+  const appended = (await guestClient.patch('/api/v1/catalog/requests/' + shadeTicket.code + '/items')
+    .set('X-Shopping-Access', shadeTicket.access)
+    .send({ items: [{ product: nailPolish._id, variant: 'coral-peach', quantity: 1000 }] })
+    .expect(200)).body;
+  assert.equal(appended.estimatedTotal, 26000);
+  assert.equal(appended.productCount, 2);
+
+  await guestClient.get('/api/v1/catalog/requests/' + shadeTicket.code + '/summary.pdf')
+    .set('X-Shopping-Access', shadeTicket.access)
+    .expect(200)
+    .expect('Content-Type', /application\/pdf/);
+
+  const fetchedForPos = (await cashierClient.post('/api/v1/admin/requests/retrieve').send({ code: shadeTicket.code }).expect(200)).body;
+  const adminAdded = (await cashierClient.patch('/api/v1/admin/requests/' + fetchedForPos._id + '/items').send({
+    items: [
+      { product: nailPolish._id, variant: 'rose-pink', quantity: 1000 },
+      { product: nailPolish._id, variant: 'coral-peach', quantity: 1000 },
+      { product: shampoo._id, quantity: 1000 },
+    ],
+  }).expect(200)).body;
+  assert.equal(adminAdded.estimatedTotal, 26200);
+
+  const docsAfterAdmin = (await guestClient.get('/api/v1/catalog/requests/' + shadeTicket.code + '/documents')
+    .set('X-Shopping-Access', shadeTicket.access)
+    .expect(200)).body;
+  assert.equal(docsAfterAdmin.estimatedTotal, 26200);
+  assert.equal(docsAfterAdmin.items.length, 3);
+
+  const combinedSale = (await cashierClient.post('/api/v1/admin/sales').send({
+    key: randomUUID(),
+    request: fetchedForPos._id,
+    quote: adminAdded.quote,
+    items: [
+      { product: nailPolish._id, variant: 'rose-pink', quantity: 1000 },
+      { product: nailPolish._id, variant: 'coral-peach', quantity: 1000 },
+      { product: shampoo._id, quantity: 1000 },
+    ],
+    payments: [{ method: 'cash', amount: 26200 }],
+  }).expect(201)).body;
+  assert.equal(combinedSale.number.length, 12);
+
+  await guestClient.get('/api/v1/catalog/requests/' + shadeTicket.code + '/invoice.pdf')
+    .set('X-Shopping-Access', shadeTicket.access)
+    .expect(200)
+    .expect('Content-Type', /application\/pdf/);
+
+  assert.equal((await Product.findById(nailPolish._id)).quantity, 3000);
+  await ownerClient.put('/api/v1/admin/products/' + nailPolish._id).send({
+    category: shampoo.category,
+    name: 'Matte Nail Paint',
+    unit: 'piece',
+    price: 12000,
+    tax: 0,
+    variants: [
+      { key: 'rose-pink', name: 'Rose Pink', color: '#ec4899', price: 13000 },
+      { key: 'coral-peach', name: 'Coral Peach', color: '#f97316', price: 14000 },
+    ],
+    variantStocks: [{ variant: 'rose-pink', quantity: 2000 }],
+  }).expect(200);
+  assert.equal((await Product.findById(nailPolish._id)).quantity, 5000);
+  await guestClient.patch('/api/v1/catalog/requests/' + shadeTicket.code + '/items')
+    .set('X-Shopping-Access', shadeTicket.access)
+    .send({ items: [{ product: nailPolish._id, variant: 'rose-pink', quantity: 1000 }] })
+    .expect(409);
 });

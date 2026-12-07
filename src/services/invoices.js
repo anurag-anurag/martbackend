@@ -100,12 +100,13 @@ function space(doc,height) {
   return true;
 }
 function lineTable(doc,items) {
-  const w=width(doc),x=padding+11;
+  const w=width(doc),x=padding+10;
   const columns=[
-    {title:'ITEM',x,width:w*.47},
-    {title:'QTY',x:padding+w*.50,width:w*.10,align:'right'},
-    {title:'UNIT PRICE',x:padding+w*.62,width:w*.15,align:'right'},
-    {title:'AMOUNT',x:padding+w*.79,width:w*.185,align:'right'},
+    {title:'ITEM',x,width:w*.38},
+    {title:'QTY',x:padding+w*.41,width:w*.10,align:'right'},
+    {title:'PRICE',x:padding+w*.52,width:w*.14,align:'right'},
+    {title:'DISCOUNT',x:padding+w*.67,width:w*.14,align:'right'},
+    {title:'AMOUNT',x:padding+w*.82,width:w*.165,align:'right'},
   ];
   const drawHeading=()=>{
     const y=doc.y;
@@ -117,9 +118,9 @@ function lineTable(doc,items) {
   items.forEach((line,index)=>{
     const labelHeight=doc.font('Helvetica-Bold').fontSize(10).heightOfString(line.name,{width:columns[0].width});
     const notesHeight=line.notes?doc.font('Helvetica').fontSize(8).heightOfString(line.notes,{width:columns[0].width}):0;
-    const values=[line.quantity,line.unitPrice,line.amount];
-    const valueHeight=Math.max(...values.map((value,index)=>doc.font(index===2?'Helvetica-Bold':'Helvetica').fontSize(9)
-      .heightOfString(String(value),{width:columns[index+1].width})));
+    const values=[line.quantity,line.unitPrice,line.discount||'—',line.amount];
+    const valueHeight=Math.max(...values.map((value,i)=>doc.font(i===3?'Helvetica-Bold':'Helvetica').fontSize(9)
+      .heightOfString(String(value),{width:columns[i+1].width})));
     const height=Math.max(32,labelHeight+notesHeight+18,valueHeight+16);
     if(space(doc,height+28))drawHeading();
     const y=doc.y;
@@ -129,7 +130,7 @@ function lineTable(doc,items) {
     if(line.notes)text(doc,line.notes,x,y+10+labelHeight,columns[0].width,{size:8,color:muted});
     for(const [offset,value] of values.entries()){
       const column=columns[offset+1];
-      text(doc,value,column.x,y+8,column.width,{size:9,bold:offset===2,align:'right'});
+      text(doc,value,column.x,y+8,column.width,{size:9,bold:offset===3,align:'right'});
     }
     doc.x=padding;
     doc.y=y+height;
@@ -179,15 +180,22 @@ export async function renderShoppingSummary(res,request,store,name,qr,zone) {
     title:'Shopping Summary',badge:'PAYMENT PENDING',qr:graphic});
   details(document,{referenceLabel:'SHOPPING REFERENCE',reference:request.code,created:date(request.createdAt,zone),buyer:name});
   lineTable(document,request.items.map(item=>({
-    name:item.name,
+    name:[item.name,item.variant].filter(Boolean).join(' / '),
     quantity:item.sellUnit&&item.sellUnitName&&item.conversion&&item.conversion!==1000
       ?`${(item.sellQuantity??item.quantity)/1000} ${item.sellUnitName} (${item.quantity/1000})`
       :item.quantity/1000,
     unitPrice:format(item.unitPrice),
+    discount:item.discount>0?format(item.discount):'—',
     amount:format(item.total),
     notes:item.appliedOffer||undefined,
   })));
-  totals(document,[],'Estimated total',format(request.estimatedTotal));
+  const summaryDiscount=Math.max(request.totalSavings||0,request.items.reduce((sum,item)=>sum+(item.discount||0),0));
+  const summaryRows=[];
+  if(typeof request.estimatedTotal==='number'){
+    if(summaryDiscount>0)summaryRows.push(['Before discounts',format(request.originalTotal||(request.estimatedTotal+summaryDiscount))]);
+    summaryRows.push(['Total discount',format(summaryDiscount)]);
+  }
+  totals(document,summaryRows,'Estimated total',format(request.estimatedTotal));
   note(document,'Payment pending. Show this summary at the counter. The final invoice reflects the prices and quantities confirmed at payment.');
   finish(document,'Shopping summary | Payment pending');
 }
@@ -215,13 +223,13 @@ export function writeInvoiceTo(stream,sale,payments,zone,{customerView=false}={}
       ?`${(item.sellQuantity??item.quantity)/1000} ${item.sellUnitName} (${item.quantity/1000} ${item.unit||''})`
       :item.quantity/1000+(item.unit?' '+item.unit:'');
     return {name:[item.name,item.variant].filter(Boolean).join(' / '),quantity:displayQty,
-      unitPrice:format(unit),amount:format(item.net+item.tax),
-      notes:[item.sku&&'SKU '+item.sku,item.appliedOffer,item.originalUnit>unit&&'MRP '+format(item.originalUnit),savings>0&&'Discount '+format(savings),
+      unitPrice:format(unit),discount:savings>0?format(savings):'—',amount:format(item.net+item.tax),
+      notes:[item.sku&&'SKU '+item.sku,item.appliedOffer,savings>0&&'Discount '+format(savings),
         sale.invoice.taxEnabled&&'GST '+format(item.tax)].filter(Boolean).join(' | ')};
   }));
   const discount=sale.items.reduce((sum,item)=>sum+Math.max(item.customerSavings||0,item.discount||0),0);
   const totalBase=sale.items.reduce((sum,item)=>sum+item.quantity,0)/1000;
-  const rows=[['Total base quantity',String(totalBase)],['Before discounts',format(sale.net+discount)],['Discounts and savings',format(discount)]];
+  const rows=[['Total base quantity',String(totalBase)],['Before discounts',format(sale.net+discount)],['Total discount',format(discount)]];
   if(sale.invoice.taxEnabled)rows.push(['GST',format(sale.tax)]);
   totals(document,rows,'Invoice total',format(sale.total));
   for(const payment of payments.filter(row=>row.type==='sale')){

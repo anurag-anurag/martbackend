@@ -1,7 +1,7 @@
 import { priceLine,retailDay } from '../../Shared/pricing.mjs';
 import { Customer, Payment, Product, Sale, ShoppingRequest, StoreSettings } from '../models.js';
 import { audit, transaction } from '../db.js';
-import { dateKey, fingerprint, publicId, requireThat } from '../domain.js';
+import { dateKey, fingerprint, invoiceCode, requireThat } from '../domain.js';
 import { liveRequestStates } from '../constants/experience.js';
 import { liveWindow,quoteItems,quoteSignature } from './shopping-requests.js';
 import { removeStock } from './stock-movements.js';
@@ -40,7 +40,7 @@ export async function checkout(data, user, zone, whatsappReady=false) {
     const billing=whatsappSettings(settings);
     requireThat(billing.mode!=='cloud'||!data.whatsappConsent||buyer.mobile,422,'Enter a valid WhatsApp mobile number to record consent.');
     if (data.payments.some(payment => payment.method === 'credit')) requireThat(customer, 422, 'Customer credit requires a selected customer.');
-    const number = settings.invoicePrefix + '-' + dateKey(new Date(),zone).replaceAll('-','') + '-' + publicId();
+    const number = invoiceCode(settings.invoicePrefix, dateKey(new Date(), zone));
     const items = [];
     const day=retailDay(new Date(),zone);
     for (const line of data.items) {
