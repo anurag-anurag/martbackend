@@ -29,9 +29,14 @@ export async function getOwnedRequest(req,code) {
 export function requestDocument(row) {
   return {code:row.code,createdAt:row.createdAt,currency:row.currency||'INR',
     status:liveRequestStates.includes(row.status)&&requestDeadline(row)<=new Date()?'expired':requestedState(row.status),
-    estimatedTotal:row.estimatedTotal,originalTotal:row.originalTotal,totalSavings:row.totalSavings,items:row.items.map(item=>({
-      name:item.name,variant:item.variant||'',sellUnit:item.sellUnit,sellUnitName:item.sellUnitName,sellQuantity:item.sellQuantity,conversion:item.conversion,appliedOffer:item.appliedOffer,quantity:item.quantity,unitPrice:item.quotedUnit,originalUnit:item.quotedMrp,discount:Math.max(item.quotedDiscount||0,item.quotedSavings||0),total:item.quotedTotal,
-    }))};
+    estimatedTotal:row.estimatedTotal,originalTotal:row.originalTotal,totalSavings:row.totalSavings,items:row.items.map(item=>{
+      const disc=Math.max(item.quotedDiscount||0,item.quotedSavings||0);
+      const qtyUnits=Math.max(1,(item.sellQuantity??item.quantity)/1000);
+      const originalUnit=item.quotedMrp||(disc>0?item.quotedUnit+Math.round(disc/qtyUnits):item.quotedUnit);
+      return {
+        name:item.name,variant:item.variant||'',sellUnit:item.sellUnit,sellUnitName:item.sellUnitName,sellQuantity:item.sellQuantity,conversion:item.conversion,appliedOffer:item.appliedOffer,quantity:item.quantity,unitPrice:item.quotedUnit,originalUnit,discount:disc,total:item.quotedTotal,
+      };
+    })};
 }
 
 const listFields='number createdAt invoice.currency items.quantity total refunds.net refunds.tax';
@@ -40,11 +45,26 @@ export function customerBill(sale,payments,details=false) {
   const refunded=(sale.refunds||[]).reduce((sum,row)=>sum+row.net+row.tax,0);
   const credit=(payments||[]).filter(row=>row.type==='sale'&&row.method==='credit').reduce((sum,row)=>sum+row.amount,0);
   const status=refunded&&refunded>=sale.total?'Refunded':refunded?'Partially refunded':credit?'Credit recorded':'Paid';
+  const totalDiscount=details?sale.items.reduce((sum,row)=>sum+Math.max(row.discount||0,row.customerSavings||0),0):0;
   return {_id:sale._id,number:sale.number,createdAt:sale.createdAt,currency:sale.invoice?.currency||'INR',
     count:sale.items.length,total:sale.total,refunded,status,...(details&&{
       store:sale.invoice?.name,
-      items:sale.items.map(row=>({name:row.name,variant:row.variant,unit:row.unit,sellUnit:row.sellUnit,sellUnitName:row.sellUnitName,sellQuantity:row.sellQuantity,conversion:row.conversion,appliedOffer:row.appliedOffer,quantity:row.quantity,
-        unitPrice:row.sellingPrice??row.unitPrice,discount:Math.max(row.discount||0,row.customerSavings||0),tax:row.tax,total:row.net+row.tax})),
+      totalDiscount,
+      mrpTotal:sale.items.reduce((sum,row)=>{
+        const disc=Math.max(row.discount||0,row.customerSavings||0);
+        const unit=row.sellingPrice??row.unitPrice;
+        const qtyUnits=Math.max(1,(row.sellQuantity??row.quantity)/1000);
+        const orig=row.originalUnit||(disc>0?unit+Math.round(disc/qtyUnits):unit);
+        return sum+Math.max(Math.round(orig*qtyUnits),row.net+row.tax+disc);
+      },0),
+      items:sale.items.map(row=>{
+        const disc=Math.max(row.discount||0,row.customerSavings||0);
+        const unit=row.sellingPrice??row.unitPrice;
+        const qtyUnits=Math.max(1,(row.sellQuantity??row.quantity)/1000);
+        const originalUnit=row.originalUnit||(disc>0?unit+Math.round(disc/qtyUnits):unit);
+        return {name:row.name,variant:row.variant,unit:row.unit,sellUnit:row.sellUnit,sellUnitName:row.sellUnitName,sellQuantity:row.sellQuantity,conversion:row.conversion,appliedOffer:row.appliedOffer,quantity:row.quantity,
+          unitPrice:unit,originalUnit,discount:disc,tax:row.tax,total:row.net+row.tax};
+      }),
       payments:payments.filter(row=>row.type==='sale').map(row=>({method:row.method,amount:row.amount})),
     })};
 }

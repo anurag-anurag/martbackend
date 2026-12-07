@@ -100,37 +100,38 @@ function space(doc,height) {
   return true;
 }
 function lineTable(doc,items) {
-  const w=width(doc),x=padding+10;
+  const w=width(doc),x=padding+6;
   const columns=[
-    {title:'ITEM',x,width:w*.38},
-    {title:'QTY',x:padding+w*.41,width:w*.10,align:'right'},
-    {title:'PRICE',x:padding+w*.52,width:w*.14,align:'right'},
-    {title:'DISCOUNT',x:padding+w*.67,width:w*.14,align:'right'},
-    {title:'AMOUNT',x:padding+w*.82,width:w*.165,align:'right'},
+    {title:'ITEM',x,width:w*.31},
+    {title:'QTY',x:padding+w*.33,width:w*.11,align:'right'},
+    {title:'MRP',x:padding+w*.45,width:w*.125,align:'right'},
+    {title:'RATE',x:padding+w*.585,width:w*.125,align:'right'},
+    {title:'DISCOUNT',x:padding+w*.72,width:w*.125,align:'right'},
+    {title:'AMOUNT',x:padding+w*.855,width:w*.135,align:'right'},
   ];
   const drawHeading=()=>{
     const y=doc.y;
     doc.roundedRect(padding,y,w,28,6).fill(purple);
-    for(const column of columns)text(doc,column.title,column.x,y+10,column.width,{size:8,bold:true,color:white,align:column.align,height:11});
+    for(const column of columns)text(doc,column.title,column.x,y+10,column.width,{size:7.8,bold:true,color:white,align:column.align,height:11});
     doc.y=y+28;
   };
   drawHeading();
   items.forEach((line,index)=>{
-    const labelHeight=doc.font('Helvetica-Bold').fontSize(10).heightOfString(line.name,{width:columns[0].width});
-    const notesHeight=line.notes?doc.font('Helvetica').fontSize(8).heightOfString(line.notes,{width:columns[0].width}):0;
-    const values=[line.quantity,line.unitPrice,line.discount||'—',line.amount];
-    const valueHeight=Math.max(...values.map((value,i)=>doc.font(i===3?'Helvetica-Bold':'Helvetica').fontSize(9)
+    const labelHeight=doc.font('Helvetica-Bold').fontSize(9.5).heightOfString(line.name,{width:columns[0].width});
+    const notesHeight=line.notes?doc.font('Helvetica').fontSize(7.8).heightOfString(line.notes,{width:columns[0].width}):0;
+    const values=[line.quantity,line.mrp||line.unitPrice,line.unitPrice,line.discount||'—',line.amount];
+    const valueHeight=Math.max(...values.map((value,i)=>doc.font(i===4?'Helvetica-Bold':'Helvetica').fontSize(8.2)
       .heightOfString(String(value),{width:columns[i+1].width})));
     const height=Math.max(32,labelHeight+notesHeight+18,valueHeight+16);
     if(space(doc,height+28))drawHeading();
     const y=doc.y;
     if(index%2===0)doc.rect(padding,y,w,height).fill(pale);
     doc.moveTo(padding,y+height).lineTo(padding+w,y+height).strokeColor(border).lineWidth(.5).stroke();
-    text(doc,line.name,x,y+8,columns[0].width,{size:10,bold:true});
-    if(line.notes)text(doc,line.notes,x,y+10+labelHeight,columns[0].width,{size:8,color:muted});
+    text(doc,line.name,x,y+8,columns[0].width,{size:9.5,bold:true});
+    if(line.notes)text(doc,line.notes,x,y+10+labelHeight,columns[0].width,{size:7.8,color:muted});
     for(const [offset,value] of values.entries()){
       const column=columns[offset+1];
-      text(doc,value,column.x,y+8,column.width,{size:9,bold:offset===3,align:'right'});
+      text(doc,value,column.x,y+8,column.width,{size:8.2,color:offset===1?muted:ink,bold:offset===4,align:'right'});
     }
     doc.x=padding;
     doc.y=y+height;
@@ -179,16 +180,21 @@ export async function renderShoppingSummary(res,request,store,name,qr,zone) {
   header(document,{store:store?.name,contacts:[store?.address,store?.phone].filter(Boolean).join(' | '),
     title:'Shopping Summary',badge:'PAYMENT PENDING',qr:graphic});
   details(document,{referenceLabel:'SHOPPING REFERENCE',reference:request.code,created:date(request.createdAt,zone),buyer:name});
-  lineTable(document,request.items.map(item=>({
-    name:[item.name,item.variant].filter(Boolean).join(' / '),
-    quantity:item.sellUnit&&item.sellUnitName&&item.conversion&&item.conversion!==1000
-      ?`${(item.sellQuantity??item.quantity)/1000} ${item.sellUnitName} (${item.quantity/1000})`
-      :item.quantity/1000,
-    unitPrice:format(item.unitPrice),
-    discount:item.discount>0?format(item.discount):'—',
-    amount:format(item.total),
-    notes:item.appliedOffer||undefined,
-  })));
+  lineTable(document,request.items.map(item=>{
+    const qtyUnits=Math.max(1,(item.sellQuantity??item.quantity)/1000);
+    const mrpUnit=item.originalUnit||(item.discount>0?item.unitPrice+Math.round(item.discount/qtyUnits):item.unitPrice);
+    return {
+      name:[item.name,item.variant].filter(Boolean).join(' / '),
+      quantity:item.sellUnit&&item.sellUnitName&&item.conversion&&item.conversion!==1000
+        ?`${(item.sellQuantity??item.quantity)/1000} ${item.sellUnitName} (${item.quantity/1000})`
+        :item.quantity/1000,
+      mrp:format(mrpUnit),
+      unitPrice:format(item.unitPrice),
+      discount:item.discount>0?format(item.discount):'—',
+      amount:format(item.total),
+      notes:item.appliedOffer||undefined,
+    };
+  }));
   const summaryDiscount=Math.max(request.totalSavings||0,request.items.reduce((sum,item)=>sum+(item.discount||0),0));
   const summaryRows=[];
   if(typeof request.estimatedTotal==='number'){
@@ -219,17 +225,19 @@ export function writeInvoiceTo(stream,sale,payments,zone,{customerView=false}={}
     const unit=item.sellingPrice??item.unitPrice;
     const savings=Math.max(item.customerSavings||0,item.discount||0);
     const hasPack=item.sellUnit&&item.sellUnitName&&item.conversion&&item.conversion!==1000;
+    const qtyUnits=Math.max(1,(item.sellQuantity??item.quantity)/1000);
+    const mrpUnit=item.originalUnit||(savings>0?unit+Math.round(savings/qtyUnits):unit);
     const displayQty=hasPack
       ?`${(item.sellQuantity??item.quantity)/1000} ${item.sellUnitName} (${item.quantity/1000} ${item.unit||''})`
       :item.quantity/1000+(item.unit?' '+item.unit:'');
     return {name:[item.name,item.variant].filter(Boolean).join(' / '),quantity:displayQty,
-      unitPrice:format(unit),discount:savings>0?format(savings):'—',amount:format(item.net+item.tax),
-      notes:[item.sku&&'SKU '+item.sku,item.appliedOffer,savings>0&&'Discount '+format(savings),
+      mrp:format(mrpUnit),unitPrice:format(unit),discount:savings>0?format(savings):'—',amount:format(item.net+item.tax),
+      notes:[item.sku&&'SKU '+item.sku,item.appliedOffer,mrpUnit>unit&&('MRP '+format(mrpUnit)+' -> Rate '+format(unit)),savings>0&&'Saved '+format(savings),
         sale.invoice.taxEnabled&&'GST '+format(item.tax)].filter(Boolean).join(' | ')};
   }));
   const discount=sale.items.reduce((sum,item)=>sum+Math.max(item.customerSavings||0,item.discount||0),0);
   const totalBase=sale.items.reduce((sum,item)=>sum+item.quantity,0)/1000;
-  const rows=[['Total base quantity',String(totalBase)],['Before discounts',format(sale.net+discount)],['Total discount',format(discount)]];
+  const rows=[['Total base quantity',String(totalBase)],['MRP total (before discount)',format(sale.net+discount)],['Total discount saved',format(discount)]];
   if(sale.invoice.taxEnabled)rows.push(['GST',format(sale.tax)]);
   totals(document,rows,'Invoice total',format(sale.total));
   for(const payment of payments.filter(row=>row.type==='sale')){

@@ -356,7 +356,7 @@ test('tablet kiosk supports theme persistence, Hindi, customer session and a req
   await page.getByRole('button',{name:'Close',exact:true}).click();
   await openAccount(page);
   await page.getByRole('button',{name:customer.name,exact:true}).click();
-  await page.getByRole('button',{name:'Sign out and clear session'}).click();
+  await page.getByRole('button',{name:'Log out'}).click();
   await mobileAccount(page,false);
   assert.equal(await page.getByRole('button',{name:'Shopping bag 0'}).count(),1);
   await page.setViewportSize({width:360,height:740});

@@ -15,8 +15,15 @@ export async function savePhotograph({file,media,actor}) {
     const source=sharp(file.buffer,{limitInputPixels:64000000,failOn:'truncated'});
     metadata=await source.metadata();
     if(!metadata.width||!metadata.height||metadata.pages>1)throw new Error('Invalid photo');
-    display=await source.clone().autoOrient().resize(1600,1600,{fit:'inside',withoutEnlargement:true}).webp({quality:88}).toBuffer();
-    thumb=await source.clone().autoOrient().resize(640,640,{fit:'inside',withoutEnlargement:true}).webp({quality:82}).toBuffer();
+    let oriented=source.clone().autoOrient();
+    try{
+      const trimmed=await oriented.clone().trim({threshold:14}).toBuffer({resolveWithObject:true});
+      if(trimmed.info.width>=24&&trimmed.info.height>=24&&(trimmed.info.width<metadata.width*0.98||trimmed.info.height<metadata.height*0.98)){
+        oriented=sharp(trimmed.data);
+      }
+    }catch{ /* Keep full photo when image has uniform pixels. */ }
+    display=await oriented.clone().resize(1600,1600,{fit:'inside',withoutEnlargement:true}).webp({quality:88}).toBuffer();
+    thumb=await oriented.clone().resize(640,640,{fit:'inside',withoutEnlargement:true}).webp({quality:82}).toBuffer();
   }catch{
     requireThat(false,415,'Choose a readable static image under 64 megapixels.');
   }

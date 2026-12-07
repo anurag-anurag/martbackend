@@ -62,7 +62,7 @@ export const product = z.object({
   pricingMode:z.literal('selling').optional(),offerTitle:string(80).optional(),offerStart:z.iso.date().or(z.literal('')).optional(),offerEnd:z.iso.date().or(z.literal('')).optional(),inOffer:z.boolean().optional(),
   price: money, mrp: money.optional(), discount: rate.optional(), tax: rate.optional(),
   threshold: z.number().int().min(0).max(1_000_000).optional(), supplier: id.nullable().optional(),
-  variants: z.array(z.object({ key: required(36).regex(/^[a-zA-Z0-9_-]+$/).refine(key => key !== 'base','The variant key base is reserved.'), name: required(), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).or(z.literal('')).optional(), barcode: string(60).optional(), price: money.optional() }).strict()).max(30).optional(),
+  variants: z.array(z.object({ key: required(36).regex(/^[a-zA-Z0-9_-]+$/).refine(key => key !== 'base','The variant key base is reserved.'), name: required(), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).or(z.literal('')).optional(), barcode: string(60).optional(), price: money.optional(), mrp: money.optional() }).strict()).max(30).optional(),
   multiUnitEnabled: z.boolean().optional(),
   autoPackPricing: z.boolean().optional(),
   quantityOffersEnabled: z.boolean().optional(),
@@ -83,6 +83,7 @@ export const product = z.object({
   const rules = value.quantityRules || [];
   const barcodes = [value.barcode, ...variants.map(v => v.barcode), ...units.map(u => u.barcode)].filter(Boolean);
   if (new Set(variants.map(v => v.key)).size !== variants.length) ctx.addIssue({ code: 'custom', path: ['variants'], message: 'Variant keys must be unique.' });
+  if (variants.some(v => v.mrp !== undefined && v.mrp > 0 && v.price !== undefined && v.mrp < v.price)) ctx.addIssue({ code: 'custom', path: ['variants'], message: 'Size MRP cannot be below its selling price.' });
   if (new Set(units.map(u => u.key)).size !== units.length) ctx.addIssue({ code: 'custom', path: ['sellingUnits'], message: 'Selling unit keys must be unique.' });
   if (new Set(rules.map(r => r.key)).size !== rules.length) ctx.addIssue({ code: 'custom', path: ['quantityRules'], message: 'Quantity rule keys must be unique.' });
   if (new Set(barcodes).size !== barcodes.length) ctx.addIssue({ code: 'custom', path: ['variants'], message: 'Barcodes must be unique.' });

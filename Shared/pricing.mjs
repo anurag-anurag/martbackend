@@ -52,10 +52,16 @@ export const effectiveStockVariant = (product, variant = '') => {
 };
 
 export function baseUnitQuote(product, variant = '', day = retailDay()) {
-  const variantPrice = product.variants?.find(row => row.key === variant)?.price;
+  const matchedVariant = product.variants?.find(row => row.key === variant);
+  const variantPrice = matchedVariant?.price;
+  const variantMrp = matchedVariant?.mrp;
   const base = variantPrice ?? product.price;
   if (!Number.isSafeInteger(base) || base < 0) return null;
-  const mrp = variantPrice === undefined && Number.isSafeInteger(product.mrp) && product.mrp > 0 ? product.mrp : 0;
+  const mrp = Number.isSafeInteger(variantMrp) && variantMrp > 0
+    ? variantMrp
+    : variantPrice === undefined && Number.isSafeInteger(product.mrp) && product.mrp > 0
+      ? product.mrp
+      : 0;
   const direct = product.pricingMode === 'selling';
   const active = offerActive(product, day);
   const legacyRate = direct ? 0 : Math.max(0, product.discount || 0);

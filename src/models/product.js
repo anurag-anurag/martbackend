@@ -6,6 +6,7 @@ export const ProductVariant = embedded({
   color: str(),
   barcode: str(),
   price: integer({ default: undefined }),
+  mrp: integer({ default: undefined }),
 });
 
 export const SellingUnit = embedded({

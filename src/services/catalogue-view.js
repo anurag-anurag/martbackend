@@ -42,7 +42,7 @@ function exposed(product,policy,unitPolicy,day,processing) {
   row.packStock=packStock;
   if (!policy.prices) {
     for(const key of ['price','mrp','discount','tax','offerTitle','offerStart','offerEnd'])delete row[key];
-    row.variants=row.variants?.map(({price:_price,...variant})=>variant) || [];
+    row.variants=row.variants?.map(({price:_price,mrp:_mrp,...variant})=>variant) || [];
     row.sellingUnits=row.sellingUnits?.map(({key,name,nameHi,conversion,barcode,autoConvert,active})=>({key,name,nameHi,conversion,barcode,autoConvert,active})) || [];
     row.quantityRules=[];
   }

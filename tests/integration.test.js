@@ -1209,4 +1209,49 @@ test('multi-unit selling, pack conversion, sealed packs, quantity rules, POS sca
     .set('X-Shopping-Access', shadeTicket.access)
     .send({ items: [{ product: nailPolish._id, variant: 'rose-pink', quantity: 1000 }] })
     .expect(409);
+
+  const lotion = (await ownerClient.post('/api/v1/admin/products').send({
+    category: shampoo.category,
+    name: 'Cetaphil Baby Lotion',
+    unit: 'bottle',
+    pricingMode: 'selling',
+    price: 18000,
+    mrp: 20000,
+    tax: 0,
+    variants: [
+      { key: '100-ml', name: '100 ml', color: '', mrp: 20000, price: 18000 },
+      { key: '400-ml', name: '400 ml', color: '', mrp: 80000, price: 64000 },
+    ],
+    opening: {
+      quantity: 0,
+      variantStocks: [
+        { variant: '100-ml', quantity: 4000 },
+        { variant: '400-ml', quantity: 2000 },
+      ],
+    },
+  }).expect(201)).body;
+  const createdLotion = (await ownerClient.get('/api/v1/admin/products/item/' + lotion._id).expect(200)).body;
+  assert.equal(createdLotion.stock['100-ml'], 4000);
+  assert.equal(createdLotion.stock['400-ml'], 2000);
+  const sizeTicket = (await guestClient.post('/api/v1/catalog/requests').send({
+    items: [{ product: lotion._id, variant: '400-ml', quantity: 1000 }],
+    contact: { name: 'Size Customer' },
+  }).expect(201)).body;
+  assert.equal(sizeTicket.estimatedTotal, 64000);
+  assert.equal(sizeTicket.originalTotal, 80000);
+  assert.equal(sizeTicket.totalSavings, 16000);
+  const posSizeReq = (await cashierClient.post('/api/v1/admin/requests/retrieve').send({ code: sizeTicket.code }).expect(200)).body;
+  const sizeSale = (await cashierClient.post('/api/v1/admin/sales').send({
+    key: randomUUID(),
+    request: posSizeReq._id,
+    quote: posSizeReq.quote,
+    items: [{ product: lotion._id, variant: '400-ml', quantity: 1000 }],
+    payments: [{ method: 'cash', amount: 64000 }],
+  }).expect(201)).body;
+  assert.equal(sizeSale.items[0].variant, '400-ml');
+  assert.equal(sizeSale.items[0].originalUnit, 80000);
+  assert.equal(sizeSale.items[0].customerSavings, 16000);
+  const updatedLotion = (await ownerClient.get('/api/v1/admin/products/item/' + lotion._id).expect(200)).body;
+  assert.equal(updatedLotion.stock['100-ml'], 4000);
+  assert.equal(updatedLotion.stock['400-ml'], 1000);
 });
