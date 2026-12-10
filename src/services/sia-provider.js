@@ -1,4 +1,6 @@
 import { destinations } from './sia-language.js';
+import { cfRate, reserveCloudflare, settleCloudflare } from '../developer/quota.js';
+import { recordEvent, recordMetric } from '../developer/telemetry.js';
 
 const safeIntents = ['catalogue', 'support', 'hours', 'greeting', ...destinations];
 
@@ -19,7 +21,7 @@ function providerRequest(config, prompt) {
   if (config.AI_FREE_ONLY !== 'false' || !key) return null;
   if (provider === 'cloudflare' && config.AI_CLOUDFLARE_ACCOUNT_ID) {
     const name = model || '@cf/meta/llama-3.1-8b-instruct';
-    if (!/^@cf\/[a-z0-9-]+\/[a-z0-9.-]+$/i.test(name)) return null;
+    if (!/^@cf\/[a-z0-9-]+\/[a-z0-9.-]+$/i.test(name) || !cfRate(config)) return null;
     return { url: 'https://api.cloudflare.com/client/v4/accounts/' + config.AI_CLOUDFLARE_ACCOUNT_ID + '/ai/run/' + name,
       headers: { Authorization: 'Bearer ' + key }, body: { messages, max_tokens: 16, temperature: 0 },
       read: data => data.result?.response };
@@ -38,17 +40,36 @@ export async function classify(config, prompt, signal) {
   const request = providerRequest(config, prompt);
   if (!request) return null;
   const timeout = AbortSignal.timeout(2400);
+  const started = performance.now();
+  let reservation;
+  let ok = false;
+  let limited = false;
+  let usage;
   try {
+    if (config.AI_PROVIDER === 'cloudflare') {
+      reservation = await reserveCloudflare(config, request.body);
+      if (!reservation) { recordMetric('sia', 'quota-fallback'); return null; }
+    }
     const response = await fetch(request.url, {
       method: 'POST', redirect: 'error',
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: { 'Content-Type': 'application/json', ...request.headers },
       body: JSON.stringify(request.body),
     });
-    if (!response.ok) return null;
-    const intent = request.read(await response.json())?.trim().toLowerCase();
+    limited = response.status === 429;
+    if (!response.ok) {
+      recordEvent('sia', limited ? 'provider-rate-limit' : 'provider-response-error', 'warning');
+      return null;
+    }
+    const payload = await response.json();
+    ok = payload.success !== false;
+    usage = payload.result?.usage ?? payload.usage;
+    const intent = request.read(payload)?.trim().toLowerCase();
     return safeIntents.includes(intent) ? intent : null;
   } catch {
+    if (!signal?.aborted) recordEvent('sia', timeout.aborted ? 'provider-timeout' : 'provider-request-failed', 'warning');
     return null;
+  } finally {
+    if (reservation) await settleCloudflare(reservation, { ok, limited, usage, timeout: timeout.aborted && !ok, duration: performance.now() - started }).catch(() => {});
   }
 }

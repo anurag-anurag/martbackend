@@ -8,6 +8,8 @@ import { startGenerationWorker } from "./jobs/generation.js";
 import { startAlertJob } from "./jobs/alerts.js";
 import { startWhatsappWorker } from "./jobs/whatsapp.js";
 
+import { startTelemetryFlush } from "./developer/telemetry.js";
+
 const config = getConfig();
 try {
   await connect(config);
@@ -39,6 +41,7 @@ try {
   );
 }
 const app = createApp(config);
+const stopTelemetry = startTelemetryFlush(config);
 const server = http.createServer(app);
 const io = attachLive(app, server, config);
 const stopGeneration = startGenerationWorker(
@@ -60,6 +63,7 @@ for (const signal of ["SIGINT", "SIGTERM"])
     stopWhatsapp();
     stopGeneration();
     io.close(async () => {
+      await stopTelemetry();
       await mongoose.disconnect();
       process.exit(0);
     });

@@ -1,5 +1,6 @@
 import { setServers } from 'node:dns';
 import mongoose from 'mongoose';
+import { initializeDeveloperModels } from '../developer/models.js';
 import { allModels, AuditLog, Role, ROLES, StoreSettings } from '../models.js';
 import { STAFF, SALES, STOCK, MANAGEMENT } from '../auth.js';
 import { ensureSkuCounter } from '../services/sku.js';
@@ -26,6 +27,7 @@ export async function connect(config) {
       throw error;
     }
   }));
+  if (config.DEVELOPER_ENABLED === 'true' && config.DEVELOPER_ENCRYPTION_KEY) await initializeDeveloperModels();
   await StoreSettings.updateOne({ key: 'store' }, { $setOnInsert: { key: 'store' } }, { upsert: true });
   await Promise.all(ROLES.map(name => Role.updateOne({ name }, { $set: { permissions: [
     ...(STAFF.includes(name) ? ['staff'] : ['kiosk']),

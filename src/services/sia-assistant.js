@@ -3,6 +3,7 @@ import { catalogue, catalogueItem } from './catalogue-view.js';
 import { publicCategories } from './categories.js';
 import { publicStoreSettings } from './settings.js';
 import { classify } from './sia-provider.js';
+import { productVideoReply, videoIntent } from './sia-video.js';
 import { norm, parseRequest, preferredLanguage, privateText, shadeMatches, unitAliases } from './sia-language.js';
 import { actionText, money, productText, translation, words } from './sia-messages.js';
 
@@ -235,6 +236,11 @@ export async function answerSia(input, { config, zone, user, signal }) {
   const browse = policy.guestBrowsing || shopper;
   const canAdd = canShop(policy) && (shopper || policy.guestShopping);
   replyMemory = memory;
+  const requestedVideo = videoIntent(message);
+  if (requestedVideo) {
+    if (!browse) return respond('signIn', { actions: [{ kind: 'navigate', target: 'login' }] });
+    return productVideoReply(requestedVideo, input, { settings, zone, config, signal, respond });
+  }
   const nav = (target, options = {}) => {
     if (!destinationAllowed(target, policy, shopper)) return respond('stopped', { mood: 'notice' });
     const action = { kind: 'navigate', target, automatic: parsed.navigation && !parsed.confirmAdd, ...options };

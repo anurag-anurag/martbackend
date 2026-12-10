@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { recordMetric } from '../developer/telemetry.js';
 import { z } from 'zod';
 import { limit, validateBody } from '../middlewares/http.js';
 import { answerSia, suggestSia } from '../services/sia-assistant.js';
@@ -39,7 +40,10 @@ export function siaRoutes(config) {
     res.once('close', disconnect);
     try {
       const response = await work(req.validatedBody, { config, zone: req.app.get('zone'), user: req.user, signal: controller.signal });
-      if (!controller.signal.aborted) res.json(response);
+      if (!controller.signal.aborted) {
+        if (work === answerSia) recordMetric('sia', response.mode === 'assisted' ? 'assisted' : 'store');
+        res.json(response);
+      }
     } catch (error) {
       if (!controller.signal.aborted) throw error;
     } finally {

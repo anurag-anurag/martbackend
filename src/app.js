@@ -5,6 +5,9 @@ import cookieParser from 'cookie-parser';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { developerRoutes } from './developer/routes.js';
+import { developerEnabled, noStore } from './developer/auth.js';
+import { acceptBrowserTelemetry, monitorRequests } from './developer/telemetry.js';
 import { databaseReady } from './config/database.js';
 import { sessionMiddleware } from './auth.js';
 import { catalog } from './catalog.js';
@@ -14,6 +17,7 @@ import { reports } from './reports.js';
 import { staffRoutes } from './routes/staff.js';
 import { customerRoutes } from './routes/customer-profile.js';
 import { siaRoutes } from './routes/sia.js';
+import { productVideoRoutes } from './routes/product-video.js';
 import { authRoutes } from './routes/authentication.js';
 import { experienceRoutes } from './routes/experience.js';
 import { settingsRoutes } from './routes/settings.js';
@@ -42,11 +46,13 @@ export function createApp(config) {
   app.set('generation',configuredEngine(config));
   app.set('whatsappConfig',config);
   app.use(requestLog(config));
+  app.use(monitorRequests({ ...config, DEVELOPER_ENABLED: developerEnabled(config) ? "true" : "false" }));
   app.use(helmet({
     crossOriginResourcePolicy: { policy: 'same-origin' },
     strictTransportSecurity: config.production ? undefined : false,
     contentSecurityPolicy: { directives: {
-      'script-src': ["'self'", "'sha256-PdKdACty43fbyuqg+aYOwov1icA4YL2CBctNVs4VxpA='"],
+      'script-src': ["'self'", "'sha256-PdKdACty43fbyuqg+aYOwov1icA4YL2CBctNVs4VxpA='", 'https://www.youtube.com', 'https://s.ytimg.com'],
+      'frame-src': ["'self'", 'https://www.youtube-nocookie.com'],
       'img-src': ["'self'",'data:','blob:'], 'connect-src': ["'self'", 'blob:', 'data:'], 'style-src': ["'self'","'unsafe-inline'"],
       'upgrade-insecure-requests': config.production ? [] : null,
     } },
@@ -67,6 +73,7 @@ export function createApp(config) {
   if(media.kind==='disk')app.use('/uploads',express.static(uploadDir,{dotfiles:'deny',maxAge:'7d',index:false,redirect:false}));
   app.use('/uploads',(_req,res)=>res.sendStatus(404));
   registerWhatsappWebhook(app);
+  app.use('/api/developer', developerRoutes(config));
   const api = express.Router();
   api.use(cors({ origin: (origin, callback) => callback(null, !!origin && config.origins.includes(origin)), credentials: true }));
   api.use(csvAndJsonPolicy(config));
@@ -78,13 +85,21 @@ export function createApp(config) {
     res.status(ready?200:503).json({status:ready?'ok':'unavailable'});
   });
   api.use(sessionMiddleware(config));
+  if (developerEnabled(config) && config.DEVELOPER_TELEMETRY === 'true') {
+    api.post('/telemetry/browser', limit(60_000, 40, 'Telemetry limit reached.'), acceptBrowserTelemetry);
+  }
   api.use(authRoutes(config),settingsRoutes,experienceRoutes,notificationsRoutes);
   api.use(uploadRoutes(media),generationRoutes,whatsappRoutes());
-  api.use(siaRoutes(config));
+  api.use(siaRoutes(config), productVideoRoutes(config));
   api.use(customerRoutes,staffRoutes,catalog,inventory,sales,reports);
   api.use((_req,res) => res.status(404).json({ message:'API route not found.' }));
   app.use('/api/v1',api);
   app.use('/api',api);
+  app.get(['/developer', '/developer/{*page}'], noStore, (_req, res) => {
+    const shell = path.join(frontend, 'developer', 'index.html');
+    if (!existsSync(shell)) return res.sendStatus(404);
+    res.sendFile(shell, { cacheControl: false });
+  });
   app.use('/assets',express.static(path.join(frontend,'assets'),{dotfiles:'deny',index:false,redirect:false,maxAge:'1y',immutable:true}));
   app.use(express.static(frontend,{dotfiles:'deny',index:false,redirect:false,setHeaders:(res,file)=>{
     if(path.basename(file)==='index.html')res.setHeader('Cache-Control','no-cache');

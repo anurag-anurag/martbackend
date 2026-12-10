@@ -35,7 +35,7 @@ const shortcuts = [
   ['theme', /\b(?:dark|light) (?:mode|theme)\b|(?:डार्क|लाइट) थीम/u], ['viewer', /\b3d(?: viewer| model| view)?\b|थ्री डी/u],
   ['search', /^(?:open )?(?:search|products?(?: page)?|all products)$/u],
 ];
-const roman = /\b(?:dikhao|dikha|batao|btao|chahiye|kitn[aei]|wala|wali|karo|kholo|sasta|andar|rupaye|bhejo|kya|kaise|mujhe|lagao|nahi|hai|tak|khol|rakho)\b/iu;
+const roman = /\b(?:dikhao|dikha|batao|btao|chahiye|kitn[aei]|wala|wali|karo|kholo|sasta|andar|rupaye|bhejo|kya|kaise|mujhe|lagao|nahi|hai|tak|khol|rakho|chalao|roko)\b/iu;
 export const norm = value => normalizeSearch(String(value ?? '')).replace(/[०-९]/g, digit => String('०१२३४५६७८९'.indexOf(digit)));
 export const privateText = value => /(?:\d[\s+().-]*){9,}|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:otp|password|api[ -]?key|access token|pin code)\b|ओटीपी|पासवर्ड/iu.test(value);
 export function preferredLanguage(choice, message, fallback) {

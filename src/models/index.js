@@ -1,3 +1,4 @@
+import { ProductVideoCache, YouTubeDailyQuota } from './product-video-cache.js';
 import { ProductPhoto } from './product-photo.js';
 import { GenerationJob } from './generation-job.js';
 import { Counter } from './counter.js';
@@ -61,6 +62,8 @@ export const allModels = [
   StoreSettings,
   Bootstrap,
   ProductPhoto,
+  ProductVideoCache,
+  YouTubeDailyQuota,
   GenerationJob,
   Counter,
 ];
