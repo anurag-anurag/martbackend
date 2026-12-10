@@ -789,6 +789,7 @@ test('mobile sign-in requires an existing number and explicit registration isola
     assert.equal(account.email,undefined);
     assert.equal(returning._id,account._id);
     assert.equal(await Customer.countDocuments({phone:'+91'+phone}),1);
+    assert.deepEqual((await shopper.get(root+'/customer/request-contact').expect(200)).body,{name:'New Shopper',mobile:'+91'+phone});
     const initialName=(await Customer.findOne({user:account._id})).name;
     await shopper.get(root+'/admin/sales').expect(401);
     await shopper.get(root+'/customer/profile').expect(403);

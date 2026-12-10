@@ -43,6 +43,7 @@ export async function putAccount(req,res) {
 
 export async function getRequestContact(req,res) {
   if(req.session.shoppingMobile)return res.json({name:req.session.shoppingName,mobile:req.session.shoppingMobile});
-  const row=await current(req);
-  res.json({name:row.name,mobile:row.phone||''});
+  const row=await customerFor(req.user).select('+verifiedMobile');
+  requireThat(row,404,'Customer profile was not found.');
+  res.json({name:row.name,mobile:row.verifiedMobile||row.phone||''});
 }
