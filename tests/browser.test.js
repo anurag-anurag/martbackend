@@ -17,7 +17,7 @@ import { getConfig } from '../src/config.js';
 import { connect,transaction } from '../src/db.js';
 import { attachLive } from '../src/live.js';
 import { createFirstOwner } from '../src/services/owner-setup.js';
-import { Category,Product,Sale,StoreSettings } from '../src/models.js';
+import { Category,Product,Sale,ShoppingRequest,StoreSettings } from '../src/models.js';
 import { addStock } from '../src/inventory.js';
 
 const dbName = 'smartmart360_browser_' + randomUUID().replaceAll('-','');
@@ -109,6 +109,115 @@ const mobileAccount = async (page,signedIn) => {
   else await visible(account.getByRole('link',{name:'Sign in',exact:true}));
   await account.getByRole('button',{name:'Close',exact:true}).click();
 };
+test('shopping QR shows shop contact and opens WhatsApp with the current order',{timeout:60000},async()=>{
+  const context=await browser.newContext({viewport:{width:1024,height:768},reducedMotion:'reduce'});
+  const page=await context.newPage();
+  page.setDefaultTimeout(12000);
+  const shopper='QR Confirmation Shopper';
+  try {
+    await StoreSettings.updateOne({key:'store'},{$unset:{phone:1,branding:1}});
+    await Product.updateOne({sku:'BROWSER-SPIN'},{$set:{mrp:25000}});
+    await context.route('https://wa.me/**',route=>route.fulfill({body:'Fixture chat',contentType:'text/plain'}));
+    await page.goto(url);
+    const addRice=async()=>{
+      await page.getByRole('button',{name:/^Product details.*Aged Basmati Rice$/}).click();
+      const detail=page.getByRole('dialog',{name:'Aged Basmati Rice'});
+      const related=detail.getByRole('region',{name:'Related products'});
+      const offer=related.getByRole('button',{name:/Ordered Bottle Photos/});
+      await visible(offer.getByText('Save ₹60',{exact:true}));
+      await visible(offer.getByText('₹190',{exact:true}));
+      await detail.getByRole('button',{name:'Add to bag'}).click();
+      await page.getByRole('button',{name:'Shopping bag 1',exact:true}).click();
+    };
+    const pass=page.getByRole('dialog',{name:'Your shopping pass'});
+    const createPass=async()=>{
+      await addRice();
+      await page.getByRole('button',{name:'Generate Shopping QR'}).click();
+      await page.getByLabel('Customer full name').fill(shopper);
+      await page.getByRole('button',{name:'Create shopping pass'}).click();
+      await visible(pass.getByRole('img',{name:'Shopping request QR code'}));
+      return pass.locator('.pass-reference').textContent();
+    };
+    const fallbackReference=await createPass();
+    const confirmation=pass.getByRole('region',{name:'Confirm your order'});
+    const qr=pass.getByRole('img',{name:'Shopping request QR code'});
+    const notice=pass.getByText('Order QR · Not for payment / भुगतान के लिए नहीं',{exact:true});
+    await visible(notice);
+    await visible(pass.getByText('Order pass ready',{exact:true}));
+    await visible(confirmation.getByRole('heading',{name:'Confirm order by'}));
+    const copy=pass.getByRole('button',{name:'Copy reference'});
+    assert.equal((await copy.textContent()).trim(),'');
+    assert.equal(await copy.locator('svg').count(),1);
+    assert.equal(await pass.getByRole('region',{name:'Shopping request QR',exact:true}).getByRole('button',{name:'Copy reference'}).count(),0);
+    const call=pass.getByRole('link',{name:'Call to confirm order'});
+    const share=pass.getByRole('link',{name:'WhatsApp order details'});
+    await visible(share);
+    await visible(pass.getByText('+91 73888 63514',{exact:true}));
+    const item=pass.locator('.pass-item').filter({hasText:'Aged Basmati Rice'});
+    await visible(item.getByText('Qty 1 packet',{exact:true}));
+    await visible(item.getByText('₹150 each',{exact:true}));
+    assert.doesNotMatch(await item.textContent(),/×/);
+    assert.equal((await call.textContent()).trim(),'');
+    assert.equal((await share.textContent()).trim(),'');
+    assert.equal(await call.getAttribute('href'),'tel:+917388863514');
+    const fallbackChat=new URL(await share.getAttribute('href'));
+    assert.equal(fallbackChat.pathname,'/917388863514');
+    assert.ok(fallbackChat.searchParams.get('text').includes('Customer: '+shopper));
+    for(const [width,height] of [[320,640],[390,844],[640,900],[768,1024],[820,1180],[1366,900]]) {
+      await page.setViewportSize({width,height});
+      assert.ok(await notice.evaluate(line=>line.scrollWidth<=line.clientWidth),`Bilingual notice should fit at ${width}px`);
+      assert.ok((await qr.boundingBox()).width<=174);
+      await visible(call);
+      await visible(share);
+      assert.ok(await confirmation.evaluate(section=>section.scrollWidth<=section.clientWidth));
+      assert.ok(await pass.locator('.pass-footer').evaluate(footer=>footer.scrollWidth<=footer.clientWidth));
+      const total=item.getByText('₹150',{exact:true});
+      const product=item.getByText('Aged Basmati Rice',{exact:true});
+      assert.ok((await total.boundingBox()).x>(await product.boundingBox()).x);
+      assert.ok((await call.boundingBox()).height>=44);
+      assert.ok((await share.boundingBox()).height>=44);
+      assert.equal(await call.locator('svg').count(),1);
+      assert.equal(await share.locator('svg').count(),2);
+    }
+    await page.setViewportSize({width:320,height:640});
+    await page.waitForFunction(()=>!document.querySelector('.toast-rich'));
+    const {data:qrPixels,info:qrImage}=await sharp(await qr.screenshot()).ensureAlpha().raw().toBuffer({resolveWithObject:true});
+    assert.equal(jsQR(new Uint8ClampedArray(qrPixels),qrImage.width,qrImage.height)?.data,fallbackReference);
+    await page.setViewportSize({width:1024,height:768});
+    await StoreSettings.updateOne({key:'store'},{$set:{phone:'+91 (98765) 43212','branding.whatsapp':'+91 90000 11111'}});
+    await page.reload();
+    const reference=await createPass();
+    await visible(pass.getByText('+91 (98765) 43212',{exact:true}));
+    assert.equal(await pass.getByRole('link',{name:'Call to confirm order'}).getAttribute('href'),'tel:+919876543212');
+    await visible(share);
+    const opened=page.waitForEvent('popup');
+    await share.click();
+    const chat=await opened;
+    await chat.waitForLoadState();
+    const destination=new URL(chat.url());
+    assert.equal(destination.origin,'https://wa.me');
+    assert.equal(destination.pathname,'/919000011111');
+    const text=destination.searchParams.get('text');
+    assert.ok(text.includes('Shopping QR reference: '+reference));
+    assert.ok(text.includes('Customer: '+shopper));
+    assert.match(text,/Aged Basmati Rice — Qty 1 packet · ₹150 each · Total ₹150/);
+    assert.match(text,/Estimated total: ₹150/);
+    await chat.close();
+    await pass.getByRole('button',{name:'Add more items'}).click();
+    await addRice();
+    await page.getByRole('button',{name:'Add to active QR · '+reference}).click();
+    await visible(share);
+    const updatedText=new URL(await share.getAttribute('href')).searchParams.get('text');
+    assert.match(updatedText,/Aged Basmati Rice — Qty 2 packet · ₹150 each · Total ₹300/);
+    assert.match(updatedText,/Estimated total: ₹300/);
+  } finally {
+    await context.close();
+    await ShoppingRequest.deleteMany({'contact.name':shopper});
+    await Product.updateOne({sku:'BROWSER-SPIN'},{$unset:{mrp:1}});
+    await StoreSettings.updateOne({key:'store'},{$unset:{phone:1,branding:1}});
+  }
+});
+
 test('startup is visible without JavaScript and the storefront can retry an unavailable backend',async () => {
   const context = await browser.newContext();
   try {

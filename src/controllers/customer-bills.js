@@ -11,7 +11,7 @@ const requestOf=req=>getOwnedRequest(req,validate(reference,req.params.code));
 
 export async function requestDocuments(req,res) {
   const row=await requestOf(req);
-  const base=requestDocument(row);
+  const base={...requestDocument(row),customerName:row.contact?.name||''};
   if(row.status==='completed'&&row.sale){
     const {sale,payments}=await ownedBill({_id:row.sale,request:row._id});
     base.invoice=customerBill(sale,payments,true);
