@@ -116,6 +116,7 @@ export async function catalogue(data,policy,zone,signal) {
   requireThat(policy.prices || (data.min===undefined && data.max===undefined && !data.sort.startsWith('price-') && data.sort!=='discount-desc' && data.mode!=='offers'),400,'Prices are hidden in the showroom.');
   const categories=await publicCategories();
   const filter=categoryFilter(data,categories);
+  if(data.withShades===true) filter.variants={$elemMatch:{color:/^#[a-f\d]{6}$/i}};
   if(data.photos==='only')filter.images={$regex:/^\/uploads\/.+\.(?:jpg|jpeg|png|webp)$/i};
   if(data.mode==='featured')filter.featured=true;
   if(data.mode==='offers'&&policy.offers===false)return {items:[],total:0,page:data.page};
