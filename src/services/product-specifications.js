@@ -53,27 +53,44 @@ function knownGlowResearch(product, size) {
   };
 }
 
-function knownMamaearthGlowResearch(product, size) {
-  if (product.barcode || product.model || product.variant || product.shade || product.quantity) return null;
-  if ((product.size || size) && !['20g', '80g', '150g'].includes(size)) return null;
+const mamaearthResearchItems = [
+  {
+    name: /^vitamin c daily glow face cream(?: with (?:vitamin c (?:and )?turmeric|turmeric (?:and )?vitamin c))?(?: for skin illumination)?$/,
+    title: 'Mamaearth Vitamin C Daily Glow Face Cream with Vitamin C & Turmeric',
+    description: 'Vitamins: C, B3 (niacinamide), B5, B6 and E. A lightweight daily face cream with turmeric and glycerin for moisture and radiance.',
+    slug: 'vitamin-c-daily-glow-face-cream-with-vitamin-c-turmeric-for-skin-illumination',
+    sizes: ['80g', '20g', '150g'],
+  },
+  {
+    name: /^rice dewy bright face ?wash(?: with rice water (?:and )?niacinamide)?(?: for glass skin)?$/,
+    title: 'Mamaearth Rice Dewy Bright Face Wash with Rice Water & Niacinamide',
+    description: 'Vitamins: B3 (niacinamide) and E (tocopherol). A daily face wash with fermented rice water and glycerin that cleanses the skin and helps retain moisture.',
+    slug: 'rice-face-wash-with-rice-water-niacinamide-for-glass-skin',
+    sizes: ['100ml', '50ml', '150ml'],
+    distinctiveName: true,
+  },
+];
 
+function knownMamaearthResearch(product, size) {
+  if (product.barcode || product.model || product.variant || product.shade || product.quantity) return null;
   const brand = normalize(product.brand);
   const name = normalize(product.name).replace(sizePattern, '').trim().replace(/\s+/g, ' ');
   const brandPrefix = /^mama ?earth /;
   if (brand && !/^mama ?earth$/.test(brand)) return null;
-  if (!brand && !brandPrefix.test(name)) return null;
   const title = name.replace(brandPrefix, '');
-  if (!/^vitamin c daily glow face cream(?: with (?:vitamin c (?:and )?turmeric|turmeric (?:and )?vitamin c))?(?: for skin illumination)?$/.test(title)) return null;
+  const item = mamaearthResearchItems.find(entry=>entry.name.test(title) && (entry.distinctiveName || brand || brandPrefix.test(name)));
+  if (!item || ((product.size || size) && !item.sizes.includes(size))) return null;
 
-  const pack = size ? ' Pack size ' + size.replace('g', ' g') + '.' : '';
+  const pack = size ? ' Pack size ' + size.replace(/(ml|g)$/, ' $1') + '.' : '';
+  const sourceSize = (size || item.sizes[0]).replace(/(ml|g)$/, '-$1');
   return {
     status: 'matched',
     method: 'manufacturer',
-    description: 'Vitamins: C, B3 (niacinamide), B5, B6 and E. A lightweight daily face cream with turmeric and glycerin for moisture and radiance.' + pack,
+    description: item.description + pack,
     source: {
-      title: 'Mamaearth Vitamin C Daily Glow Face Cream with Vitamin C & Turmeric',
+      title: item.title,
       brand: 'Mamaearth',
-      url: 'https://mamaearth.in/products/vitamin-c-daily-glow-face-cream-with-vitamin-c-turmeric-for-skin-illumination-' + (size || '80g').replace('g', '-g'),
+      url: 'https://mamaearth.in/products/' + item.slug + '-' + sourceSize,
     },
   };
 }
@@ -289,10 +306,18 @@ function webMatch(input, result, requestedSize) {
   const words = value => new Set(normalize(value).replace(sizePattern, '').replace(/\b\d+(?:\.\d+)?%/g, '')
     .split(/[.\s]+/).filter(word => word && word !== 'and' && word !== 'with' && word !== 'the'));
   const titleWords = words(title);
-  const requestedWords = words(official ? required.slice(publisherPrefix(required,official)?.length||0) : required);
+  const requestedName = official ? required.slice(publisherPrefix(required,official)?.length||0).trim() : required;
+  const [productName, ...ingredientClauses] = requestedName.split(' with ');
+  const exactTitle = [...words(requestedName)].every(word => titleWords.has(word));
+  const productNameWords = words(productName);
+  let confirmedIngredients = false;
+  if (official && ingredientClauses.length === 1 && productNameWords.size >= 2 && [...productNameWords].every(word => titleWords.has(word))) {
+    const ingredientWords = words([...result.info.ingredients, ...result.info.vitamins].join(' '));
+    confirmedIngredients = [...words(ingredientClauses[0])].every(word => titleWords.has(word) || ingredientWords.has(word));
+  }
   const titleStrengths = strengths(title);
   const titleActives = ingredientStrengths(title);
-  return [...requestedWords].every(word => titleWords.has(word))
+  return (exactTitle || confirmedIngredients)
     && (!brand || official?.aliases.includes(brand) || [...words(brand)].every(word => titleWords.has(word)))
     && blendPattern.test(required) === blendPattern.test(title)
     && [...strengths(required)].every(value => titleStrengths.has(value))
@@ -311,7 +336,7 @@ export async function productDescription(input, config, signal) {
   const sizes = sizesIn(normalized+' '+product.size);
   if (sizes.size>1) return {status:'ambiguous'};
   const [requestedSize]=sizes;
-  const known=knownBarrierResearch(product) || knownGlowResearch(product, requestedSize) || knownMamaearthGlowResearch(product, requestedSize);
+  const known=knownBarrierResearch(product) || knownGlowResearch(product, requestedSize) || knownMamaearthResearch(product, requestedSize);
   if(known)return known;
   const run=async()=>{
     const web=await googleProductDescription(config,product,signal);
