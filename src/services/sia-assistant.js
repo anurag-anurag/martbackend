@@ -12,6 +12,7 @@ const localImage = value => /^\/(?:uploads|media)\/[\w%.-]+$/i.test(value || '')
 const publicLabel = (value, max = 160) => String(value ?? '').replace(/\p{Cc}/gu, ' ').trim().slice(0, max);
 const containsTerm = (label, term) => (' ' + norm(label) + ' ').includes(' ' + norm(term) + ' ');
 const budgetQuery = parsed => parsed.max !== undefined || parsed.cheapest || parsed.kit;
+const generalOffers = parsed => /^(?:(?:current|today|store) )?(?:offers?|deals?|discounts?)$/.test(parsed.clean);
 const selectionQuery = parsed => !!(parsed.shade || parsed.colour || parsed.finish || parsed.undertone || parsed.skin);
 const canShop = policy => policy.mode === 'shopping' && policy.shoppingBag;
 const greetings = /^(?:hi+|hey|hello|namaste|namaskar|नमस्ते|नमस्कार)[! .]*$/iu;
@@ -162,7 +163,8 @@ export async function suggestSia({ query = '', product, exclude = [] }, { zone, 
   const shopping = canShop(settings.experience) && (settings.experience.guestShopping || user?.role === 'Customer');
   const parsed = parseRequest(query);
   if (query && !product && (greetings.test(query) || generic.test(query) || ((parsed.navigation || infoPattern.test(parsed.plain)) && !parsed.term))) return { items: [] };
-  if (parsed.max !== undefined && !settings.experience.prices) return { items: [] };
+  if ((parsed.max !== undefined && !settings.experience.prices) ||
+    (generalOffers(parsed) && !(settings.experience.prices && settings.experience.offers))) return { items: [] };
   const source = product ? await readOne(product, settings, zone) : null;
   const categories = await publicCategories();
   const category = matchCategory(categories, parsed.clean);
@@ -171,26 +173,27 @@ export async function suggestSia({ query = '', product, exclude = [] }, { zone, 
   } : {};
   const categoryOnly = category && [category.name, category.nameHi].some(name => name && norm(name) === parsed.clean);
   const filters = { ...parsed, stockOnly: true };
-  const q = categoryOnly ? '' : selectionQuery(parsed) ? parsed.term : parsed.clean || parsed.term;
+  const q = categoryOnly || generalOffers(parsed) ? '' :
+    selectionQuery(parsed) || shadeRequest.test(parsed.plain) ? parsed.term : parsed.clean || parsed.term;
   const ids = new Set([...exclude, product]);
   const groups = new Set();
   const items = [];
   function collect(rows, diverse = false) {
     for (const row of rows) {
+      if (items.length >= 4) break;
       const id = String(row._id);
       if (ids.has(id) || diverse && groups.has(String(row.category))) continue;
       const fact = productFact(row, filters, settings, shopping);
       if (!fact) continue;
       ids.add(id);
       groups.add(fact.category);
-      items.push({ id, name: fact.name, nameHi: fact.nameHi, image: fact.image, price: fact.quote?.total });
-      if (items.length === 4) return;
+      items.push({ id, name: fact.name, nameHi: fact.nameHi, image: fact.image, price: fact.quote?.total, inStock: fact.inStock });
     }
   }
-  if (query && !q && !category && !selectionQuery(parsed) && !budgetQuery(parsed) && !parsed.offer && !source) return { items };
+  if (query && !q && !category && !selectionQuery(parsed) && !budgetQuery(parsed) && !parsed.offer && !parsed.stockOnly && !shadeRequest.test(parsed.plain) && !source) return { items };
   const data = { availability: 'in', limit: query ? 16 : 24, q, ...group,
     ...(parsed.offer && settings.experience.prices && settings.experience.offers ? { mode: 'offers' } : {}),
-    ...(!parsed.term && parsed.shade ? { withShades: true } : {}) };
+    ...(parsed.shade || shadeRequest.test(parsed.plain) ? { withShades: true } : {}) };
   if (query || !source) {
     const rows = await readCatalogue(data, settings, zone, signal, false);
     collect(rows, !query);
@@ -286,6 +289,7 @@ export async function answerSia(input, { config, zone, user, signal }) {
   }
   if (!browse) return respond('signIn', { actions: [{ kind: 'navigate', target: 'login' }] });
   if (!policy.prices && budgetQuery(parsed)) return respond('hidden');
+  if (generalOffers(parsed) && !(policy.prices && policy.offers)) return respond('stopped');
 
   const remembered = memory.results || [];
   const resultId = parsed.order === -1 ? remembered.at(-1) : remembered[parsed.order];
@@ -327,9 +331,10 @@ export async function answerSia(input, { config, zone, user, signal }) {
     const parts = parsed.plain.replace(/^compare\s+/i, '').split(/\s+(?:vs\.?|versus|and|और)\s+/u).slice(0, 3);
     rows = (await Promise.all(parts.map(label => readCatalogue({ q: parseRequest(label).clean }, settings, zone, signal, false))))
       .flatMap(group => group.slice(0, 2));
-  } else if (selectionQuery(parsed) || shadeRequest.test(parsed.plain) || category || q || parsed.offer || parsed.max || parsed.cheapest) {
+  } else if (selectionQuery(parsed) || shadeRequest.test(parsed.plain) || category || q || parsed.offer || parsed.stockOnly || parsed.max || parsed.cheapest) {
     if ((selectionQuery(parsed) || shadeRequest.test(parsed.plain)) && !parsed.term && (!inherit || !memory.query)) q = '';
-    const withShades = !!(productOptions.shade || (!parsed.term && (productOptions.colour || shadeRequest.test(parsed.plain))));
+    if (generalOffers(parsed)) q = '';
+    const withShades = !!(productOptions.shade || shadeRequest.test(parsed.plain) || (!parsed.term && productOptions.colour));
     const data = { q, ...categoryFilter, ...(parsed.offer && policy.prices && policy.offers ? { mode: 'offers' } : {}),
       ...(parsed.stockOnly ? { availability: 'in' } : {}),
       ...(withShades ? { withShades } : {}),
@@ -400,5 +405,5 @@ export async function answerSia(input, { config, zone, user, signal }) {
     const choices = rows.filter(Boolean).map(row => productFact(row, {}, settings, canAdd)).filter(Boolean);
     if (choices.length) return respond('choose', { cards: choices });
   }
-  return respond(parsed.finish || parsed.undertone ? 'unknownFinish' : (parsed.clean || parsed.term ? 'missing' : 'help'), { mood: 'notice' });
+  return respond(parsed.finish || parsed.undertone ? 'unknownFinish' : (parsed.clean || parsed.term || parsed.stockOnly || budgetQuery(parsed) ? 'missing' : 'help'), { mood: 'notice' });
 }
