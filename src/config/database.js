@@ -1,6 +1,7 @@
 import { setServers } from 'node:dns';
 import mongoose from 'mongoose';
 import { initializeDeveloperModels } from '../developer/models.js';
+import { productAiModels } from '../services/product-ai-storage.js';
 import { allModels, AuditLog, Role, ROLES, StoreSettings } from '../models.js';
 import { STAFF, SALES, STOCK, MANAGEMENT } from '../auth.js';
 import { ensureSkuCounter } from '../services/sku.js';
@@ -15,7 +16,7 @@ export async function connect(config) {
     await mongoose.disconnect();
     throw new Error('MongoDB needs a replica set or a sharded cluster for retail transactions.');
   }
-  await Promise.all(allModels.map(async model => {
+  await Promise.all([...allModels,...productAiModels].map(async model => {
     try {
       await model.init();
     } catch (error) {

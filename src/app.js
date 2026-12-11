@@ -45,6 +45,7 @@ export function createApp(config) {
   app.set('media',media);
   app.set('generation',configuredEngine(config));
   app.set('whatsappConfig',config);
+  app.set('productAiConfig', Object.fromEntries(Object.entries(config).filter(([name]) => /^PRODUCT_(?:AI|SERPAPI|GEMINI)_/.test(name))));
   app.use(requestLog(config));
   app.use(monitorRequests({ ...config, DEVELOPER_ENABLED: developerEnabled(config) ? "true" : "false" }));
   app.use(helmet({
