@@ -1,8 +1,8 @@
 import { z } from 'zod';
-import { listStaff, saveStaff } from '../services/staff.js';
+import { listStaff, saveStaff, staffAccountRoles } from '../services/staff.js';
 import { id, required, email, password, validate } from '../validation.js';
 
-const roles = z.enum(['Admin','Cashier','Inventory Manager']);
+const roles = z.enum(staffAccountRoles);
 const permissions = z.object({ reports:z.boolean(),returns:z.boolean() }).strict();
 const schema = z.object({name:required(),email,password,role:roles,active:z.boolean().optional(),permissions:permissions.optional()}).strict();
 const update = schema.partial().refine(value => Object.keys(value).length > 0,'Provide at least one field.');

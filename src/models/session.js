@@ -6,6 +6,7 @@ export const Session = model(
     user: oid("User", req),
     expiresAt: { type: Date, ...req },
     sessionId: str({ ...req, unique: true }),
+    loginVersion: str(),
     verifiedMobile: str(),
     shoppingName: str(),
     shoppingMobile: str(),

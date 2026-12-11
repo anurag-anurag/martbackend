@@ -44,7 +44,8 @@ export const PERSISTENT_SESSION_MS = 20 * 24 * 3600000;
 export async function beginSession(user, res, config, {verifiedMobile,shoppingName,shoppingMobile,billDevice}={}) {
   const duration = PERSISTENT_SESSION_MS;
   const sessionId = randomUUID();
-  const session=await Session.create({ user: user.id, sessionId, expiresAt: new Date(Date.now() + duration), verifiedMobile,shoppingName,shoppingMobile,billDevice });
+  const session=await Session.create({ user: user.id, sessionId, loginVersion: user.loginVersion,
+    expiresAt: new Date(Date.now() + duration), verifiedMobile,shoppingName,shoppingMobile,billDevice });
   const token = jwt.sign({ sid: sessionId }, config.JWT_SECRET, { subject: user.id, expiresIn: Math.floor(duration / 1000), issuer: 'smartmart360' });
   res.cookie(cookies[lane(user)], token, { ...cookieOptions(config), maxAge: duration });
   return publicUser(user,session);
@@ -66,8 +67,8 @@ export async function readSession(token, config) {
   if(typeof claims?.sub!=='string'||!/^[a-f0-9]{24}$/i.test(claims.sub)||typeof claims.sid!=='string'||!/^[a-f0-9-]{36}$/i.test(claims.sid))return null;
   const session = await Session.findOne({ user: claims.sub, sessionId: claims.sid, expiresAt: { $gt: new Date() } });
   if (!session) return null;
-  const user = await User.findOne({ _id: claims.sub, active: true });
-  return user ? { user, session } : null;
+  const user = await User.findOne({ _id: claims.sub, active: true }).select('+loginVersion');
+  return user && user.loginVersion === session.loginVersion ? { user, session } : null;
 }
 export const socketToken = headers => {
   const stored=cookieParser.JSONCookies(Object.fromEntries((headers.cookie||'').split(';').map(value=>{
@@ -113,7 +114,7 @@ export async function endSession(req,res,config,expected=req.authLane) {
   if(req.sessionCookie===cookie && (!expected || lane(req.user)===expected))res.clearCookie(cookie,cookieOptions(config));
 }
 export async function verifyLogin(data) {
-  const user = await User.findOne({ email: data.email }).select('+passwordHash');
+  const user = await User.findOne({ email: data.email }).select('+passwordHash +loginVersion');
   // A fixed, non-account bcrypt hash keeps the password check comparable for unknown email addresses.
   const valid = await bcrypt.compare(data.password, user?.passwordHash || '$2b$12$NTmxjtFUCbm1U5UlWni9pOKUaaxVvm4afbUBycJGhDdeSFWlXbS1C');
   requireThat(user?.active && user.passwordHash && valid, 401, 'Email or password is incorrect.');

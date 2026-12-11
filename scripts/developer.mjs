@@ -8,7 +8,7 @@ import { basename } from 'node:path';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { getConfig } from '../src/config.js';
-import { issueDeveloperInvite, provisionDeveloper, developerEnabled } from '../src/developer/auth.js';
+import { provisionDeveloper, developerEnabled } from '../src/developer/auth.js';
 import { initializeDeveloperModels, DeveloperReport } from '../src/developer/models.js';
 import { containsSensitive, reportKinds } from '../src/developer/routes.js';
 import { writeEvent } from '../src/developer/telemetry.js';
@@ -21,7 +21,7 @@ const artifact = z.object({ kind: z.string().refine(value => reportKinds.has(val
 
 async function run() {
   const [command, file] = process.argv.slice(2);
-  if (!['invite', 'provision', 'recover', 'import-report'].includes(command)) throw new Error('Use invite, provision, recover, or import-report <reviewed.json>.');
+  if (!['provision', 'recover', 'import-report'].includes(command)) throw new Error('Use provision, recover, or import-report <reviewed.json>.');
   if (!stdin.isTTY) throw new Error('Use an interactive local terminal under the infrastructure owner account.');
   const config = getConfig();
   if (!developerEnabled(config)) throw new Error('Enable the portal and configure its encryption key first.');
@@ -43,20 +43,13 @@ async function run() {
     const parsed = artifact.safeParse(JSON.parse(contents));
     if (!parsed.success) throw new Error('Report schema or credential check failed.');
     data = parsed.data;
-  } else if (command !== 'invite') {
+  } else {
     password = await hiddenField('Password');
     if (password !== await hiddenField('Repeat password')) throw new Error('Passwords did not match.');
   }
   await mongoose.connect(config.MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
   if (mongoose.connection.name !== target) throw new Error('Database target changed.');
   await initializeDeveloperModels();
-  if (command === 'invite') {
-    const { code, expiresAt } = await issueDeveloperInvite(config, email);
-    await writeEvent('security', 'developer-invite-issued', 'info');
-    console.log(`Copy this single-use code into Create account before ${expiresAt.toISOString()}.`);
-    console.log(code);
-    return;
-  }
   if (command === 'import-report') {
     const id = `${data.kind}:${Date.now()}`;
     await DeveloperReport.create({ _id: id, ...data, expiresAt: new Date(Date.now() + 180 * 86_400_000) });
@@ -64,10 +57,9 @@ async function run() {
     console.log(`Imported ${basename(file)} into ${data.kind}.`);
     return;
   }
-  const enrollment = await provisionDeveloper(config, { email, password, recover: command === 'recover' });
+  await provisionDeveloper(config, { email, password, recover: command === 'recover' });
   await writeEvent('security', command === 'recover' ? 'developer-recovered' : 'developer-provisioned', 'info');
-  console.log('Enroll a time-based, six-digit authenticator with the seed shown below. Keep this local and private.');
-  console.log(enrollment.secret);
+  console.log('Open the Developer sign-in page and use your email and password.');
 }
 
 try { await run(); }

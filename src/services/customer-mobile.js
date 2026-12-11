@@ -19,7 +19,7 @@ export async function startMobileSession(req,res,{name,phone},config,{registrati
       else requireThat(row,404,'Customer not found. Create a customer account to continue.');
       requireThat(row?.status!=='archived',403,'This customer account is unavailable.');
       if(row?.user){
-        const account=await User.findOne({_id:row.user,role:'Customer',active:true}).session(session);
+        const account=await User.findOne({_id:row.user,role:'Customer',active:true}).select('+loginVersion').session(session);
         requireThat(account,403,'This customer account is unavailable.');
         return account;
       }

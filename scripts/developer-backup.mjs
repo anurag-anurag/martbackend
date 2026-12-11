@@ -91,11 +91,10 @@ async function confirmDeveloper() {
   let email;
   try { email = await rl.question('Authorized developer email> '); } finally { rl.close(); }
   const password = await hiddenField('Developer password');
-  const code = await hiddenField('Fresh authenticator code');
   const config = getConfig();
   await mongoose.connect(config.MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
   try {
-    const allowed = await authorizeDeveloperOperation(config, { email, password, code });
+    const allowed = await authorizeDeveloperOperation(config, { email, password });
     await writeEvent('security', allowed ? 'developer-recovery-authorized' : 'developer-recovery-rejected', allowed ? 'info' : 'warning');
     if (!allowed) throw new Error('Developer approval failed.');
   } finally { await mongoose.disconnect(); }

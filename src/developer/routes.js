@@ -3,6 +3,7 @@ import cookieParser from 'cookie-parser';
 import { z } from 'zod';
 import { limit } from '../middlewares/http.js';
 import { developerEnabled, mountDeveloperAuth, noStore } from './auth.js';
+import { mountLoginAccounts } from './login-accounts.js';
 import { DeveloperEvent, DeveloperNote } from './models.js';
 import { envExample, reportFor } from './reports.js';
 import { recordEvent } from './telemetry.js';
@@ -32,6 +33,7 @@ export function developerRoutes(config) {
   router.use((req, res, next) => developerEnabled(config) ? next() : missing(res));
   router.use(express.json({ limit: '32kb' }), cookieParser(), limit(60_000, 150, 'Try again later.'));
   mountDeveloperAuth(router, config);
+  mountLoginAccounts(router);
 
   router.get('/environment/example', (_req, res) => attachment(res, 'sgs.env.example', 'text/plain', envExample(config)));
   router.get('/logs', async (req, res) => {

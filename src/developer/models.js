@@ -8,12 +8,9 @@ function model(name, fields, indexes = []) {
 
 const ttl = [{ expiresAt: 1 }, { expireAfterSeconds: 0 }];
 export const DeveloperIdentity = model('DeveloperIdentity', {
-  _id: String, email: String, passwordHash: String, mfaSecret: String, lastStep: Number,
+  _id: String, email: String, passwordHash: String,
   generation: String, failed: Number, lockedUntil: Date,
 });
-export const DeveloperInvite = model('DeveloperInvite', {
-  _id: String, email: String, tokenHash: String, mfaSecret: String, expiresAt: Date,
-}, [ttl]);
 export const DeveloperSession = model('DeveloperSession', {
   _id: String, publicId: String, generation: String, expiresAt: Date, verifiedAt: Date,
 }, [ttl, [{ generation: 1, publicId: 1 }, { unique: true }]]);
@@ -37,5 +34,5 @@ export const DeveloperNote = model('DeveloperNote', { title: String, content: St
 export const DeveloperReport = model('DeveloperReport', {
   _id: String, kind: String, title: String, rows: [Schema.Types.Mixed], expiresAt: Date,
 }, [ttl, [{ kind: 1, createdAt: -1 }, {}]]);
-export const developerModels = [DeveloperIdentity, DeveloperInvite, DeveloperSession, DeveloperMetric, DeveloperEvent, DeveloperAiDay, DeveloperNote, DeveloperReport];
+export const developerModels = [DeveloperIdentity, DeveloperSession, DeveloperMetric, DeveloperEvent, DeveloperAiDay, DeveloperNote, DeveloperReport];
 export const initializeDeveloperModels = () => Promise.all(developerModels.map(collection => collection.createIndexes()));

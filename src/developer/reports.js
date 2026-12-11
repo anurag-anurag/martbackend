@@ -257,9 +257,9 @@ const sectionReports = {
   environment: ({ config }) => report({ tables: [table('Environment checklist', ['Group', 'Variable', 'Status', 'Required', 'Secret', 'Purpose'], environment(config)
     .map(row => [row.group, row.name, row.present ? 'Configured' : 'Missing', row.required, row.secret, row.purpose]))],
   notices: ['Values are omitted. Configured means present and accepted by the runtime schema. Provider permissions and expiration depend on the provider.'] }),
-  security: ({ config }) => report({ cards: [card('Developer MFA', 'TOTP enforced'), card('Session lifetime', '30 minutes'), card('Secure cookie', config.secure ? 'Enabled' : 'Local HTTP'),
+  security: ({ config }) => report({ cards: [card('Developer sign-in', 'Email and password'), card('Session lifetime', '30 minutes'), card('Secure cookie', config.secure ? 'Enabled' : 'Local HTTP'),
     card('Allowed browser origins', config.origins.length), card('Audit retention', `${config.DEVELOPER_RETENTION_DAYS ?? 30} days`)],
-  notices: ['Use provider account recovery and the local recovery command if the authenticator is lost. Recent MFA is required to revoke other sessions. Login failures and denied API requests appear in Logs.'] }),
+  notices: ['Use the local recovery command if you lose your developer password. Recent password verification is required to revoke other sessions. Login failures and denied API requests appear in Logs.'] }),
   async deployments() {
     const commit = process.env.RENDER_GIT_COMMIT;
     const branch = process.env.RENDER_GIT_BRANCH;
