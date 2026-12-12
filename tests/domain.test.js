@@ -8,6 +8,8 @@ import { internationalMobile,whatsappChatLink } from '../Shared/whatsapp.mjs';
 import { dateKey,escapeRegex,invoiceCode,lineCost,lineTotals,localDayStart,prorate,share,summary,windowOf } from '../src/domain.js';
 import { formatSku, parseSgsSequence } from '../src/services/sku.js';
 import { splitSpeechChunks } from '../src/services/speech.js';
+import { answerConversation } from '../src/services/sia-provider.js';
+import { ProductAiUsage } from '../src/services/product-ai-storage.js';
 
 test('line amounts round to integer paise and GST follows discounts',() => {
   assert.deepEqual(lineTotals(19999,1500,1250,500),{gross:29999,discount:3750,net:26249,tax:1312,total:27561});
@@ -185,6 +187,34 @@ test('speech chunking splits bilingual Hindi and English text cleanly within TTS
   const chunks = splitSpeechChunks(sample, 175);
   assert.ok(chunks.length >= 2);
   assert.ok(chunks.every((chunk) => chunk.length > 0 && chunk.length <= 175));
+});
+
+test('SIA falls back after a rejected provider key and keeps the question language and safe history', async t => {
+  const config = {
+    AI_PROVIDER: 'openai', AI_API_KEY: 'rejected-key', AI_FREE_ONLY: 'false',
+    PRODUCT_GEMINI_UNBILLED: 'true', PRODUCT_GEMINI_API_KEY: 'unbilled-key',
+    PRODUCT_GEMINI_MODEL: 'gemini-3.1-flash-lite', PRODUCT_GEMINI_RPM: 3, PRODUCT_GEMINI_RPD: 20,
+  };
+  t.mock.method(ProductAiUsage, 'updateOne', async () => ({}));
+  const quota = t.mock.method(ProductAiUsage, 'findOneAndUpdate', () => ({ lean: async () => ({}) }));
+  const providers = t.mock.method(globalThis, 'fetch', async url => new URL(url).hostname === 'api.openai.com'
+    ? new Response(null, { status: 401 })
+    : Response.json({ candidates: [{ content: { parts: [{ thought: true, text: 'Internal reasoning' }, { text: 'LANG: es\nPor la luz del Sol.' }] } }] }));
+
+  const answer = await answerConversation(config, {
+    message: '¿Y por qué brillan?', language: 'en', autoLanguage: true,
+    history: [{ role: 'user', text: 'Hablemos de los planetas.' }, { role: 'user', text: 'Test email: shopper@example.com' }],
+  });
+
+  const calls = providers.mock.calls.map(call => call.arguments);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0][1].headers.Authorization, 'Bearer rejected-key');
+  assert.match(calls[1][0], /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-3\.1-flash-lite:generateContent$/);
+  assert.equal(calls[1][1].headers['x-goog-api-key'], 'unbilled-key');
+  assert.doesNotMatch(calls[1][1].body, /shopper@example\.com|rejected-key/);
+  assert.match(calls[1][1].body, /Hablemos de los planetas/);
+  assert.equal(quota.mock.callCount(), 2);
+  assert.deepEqual(answer?.parts, [{ locale: 'es', text: 'Por la luz del Sol.' }]);
 });
 
 test('invoice code stays concise at 12 characters with prefix and month tag', () => {
