@@ -152,7 +152,7 @@ export async function appendCustomerRequestItems(req,code,items,zone) {
     const policy=experienceOf(store);
     allowShopping(policy,req.user);
     const request=await ShoppingRequest.findOne({code,$or:scope,status:{$in:liveRequestStates},...liveWindow()}).session(session);
-    requireThat(request,409,'This QR pass has already been billed, cancelled, or expired. Generate a new one.');
+    requireThat(request,409,'This billing pass has already been billed, cancelled, or expired. Generate a new one.');
     const existingItems=request.items.map(item=>({
       product:String(item.product),variant:item.variant||'',sellUnit:item.sellUnit||'',quantity:item.sellQuantity??item.quantity,
     }));
@@ -224,9 +224,12 @@ export async function staffRequests({code,q}) {
 export async function retrieveRequest({code,id,processing,actor,zone}) {
   await expireRequests();
   const row=await transaction(async session=>{
-    const filter={...(code?{code}:{_id:id}),status:{$in:liveRequestStates},...liveWindow()};
-    const item=await ShoppingRequest.findOne(filter).session(session);
-    requireThat(item,409,'This shopping request is unavailable, expired, or already billed.');
+    const item=await ShoppingRequest.findOne(code?{code}:{_id:id}).session(session);
+    requireThat(item,404,'Shopping request not found.');
+    requireThat(item.status!=='completed',409,'This shopping request has already been billed.');
+    requireThat(item.status!=='cancelled',409,'This shopping request was cancelled.');
+    requireThat(item.status!=='expired'&&requestDeadline(item)>new Date(),410,'This shopping request has expired.');
+    requireThat(liveRequestStates.includes(item.status),409,'This shopping request is unavailable.');
     const desired=processing?'processing':'retrieved';
     if(item.status!==desired && item.status!=='processing') {
       item.status=desired;

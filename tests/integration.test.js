@@ -157,7 +157,8 @@ test('accounts, catalogue, stock, billing, receipts and reports share a real Mon
     assert.equal(manual.body.estimatedTotal,undefined);
     await ShoppingRequest.updateOne({code:manual.body.code},{$set:{expiresAt:new Date(Date.now()-1000)}});
     await guestClient.get('/api/catalog/requests/'+manual.body.code).expect(200).then(row=>assert.equal(row.body.status,'expired'));
-    await cashierClient.post('/api/admin/requests/retrieve').send({code:manual.body.code}).expect(409);
+    await cashierClient.post('/api/admin/requests/retrieve').send({code:manual.body.code}).expect(410)
+      .then(row=>assert.equal(row.body.message,'This shopping request has expired.'));
     await ownerClient.put('/api/v1/admin/customer-experience').send({...experienceDefaults,mode:'shopping',qrCheckout:true}).expect(200);
     await guestClient.put('/api/v1/customer/profile').send({favourites:[],recentlyViewed:[],shoppingList:[product._id],shoppingItems:[{product:product._id,quantity:2000}]}).expect(200);
     const profile=await guestClient.get('/api/v1/customer/profile').expect(200);
@@ -253,6 +254,10 @@ test('accounts, catalogue, stock, billing, receipts and reports share a real Mon
       assert.equal(retry.body._id,saleId);
       assert.equal(retry.body.cost,undefined);
       assert.equal((await Product.findById(product._id)).quantity,1000);
+      const completedRequest=await ShoppingRequest.findById(requestId).select('code').lean();
+      await ShoppingRequest.updateOne({_id:requestId},{$set:{expiresAt:new Date(Date.now()-1000)}});
+      await cashierClient.post('/api/admin/requests/retrieve').send({code:completedRequest.code}).expect(409)
+        .then(row=>assert.equal(row.body.message,'This shopping request has already been billed.'));
       assert.equal(persisted.cost,2400);
       assert.equal(persisted.net,4500);
       assert.equal(persisted.tax,225);

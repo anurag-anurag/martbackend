@@ -32,7 +32,7 @@ sales.post('/catalog/bag/validate',checkBag);
 sales.get('/admin/requests/history',allow(...SALES),listRequestHistory);
 sales.get('/admin/requests/item/:id',allow(...SALES),getRequestRecord);
 sales.get('/admin/requests', allow(...SALES), listRequests);
-sales.post('/admin/requests/retrieve',allow(...SALES),retrieve);
+sales.post('/admin/requests/retrieve',allow(...SALES),limit(60000,60,'Too many billing-pass scans. Try again shortly.'),retrieve);
 sales.post('/admin/requests/:id/process',allow(...SALES),processRequest);
 sales.patch('/admin/requests/:id/items',allow(...SALES),updateRequestItems);
 sales.post('/admin/requests/:id/cancel', allow(...SALES), cancelRequest);
