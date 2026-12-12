@@ -13,9 +13,15 @@ const catalogueTerms = [
   ['nail polish', /\bnail (?:polish|paint)\b|नेल पॉलिश/iu], ['color corrector', /\bcolou?r corrector\b|कलर करेक्टर/iu],
   ['bronzer', /\bbronzer\b|ब्रॉन्जर/iu], ['contour', /\bcontour\b|कंटूर/iu],
   ['eyebrow', /\beye\s*brow\b|आइब्रो/iu], ['shampoo', /\bshampoo\b|शैम्पू|शैंपू/iu],
+  ['conditioner', /\bconditioner\b|कंडीशनर/iu], ['hair oil', /\bhair\s*oil\b|हेयर ऑयल|तेल/iu],
   ['face wash', /\bface\s*wash\b|फेस वॉश/iu], ['sunscreen', /\bsun\s*screen\b|सनस्क्रीन/iu],
+  ['serum', /\bserums?\b|सीरम/iu], ['toner', /\btoners?\b|टोनर/iu],
+  ['cleanser', /\bcleansers?\b|क्लींजर/iu], ['lotion', /\blotions?\b|लोशन/iu],
   ['soap', /\bsoaps?\b|साबुन/iu], ['perfume', /\bperfumes?\b|इत्र|परफ्यूम/iu],
-  ['moisturiser', /\bmoisturi[sz]ers?\b|मॉइस्चराइज़र/iu], ['face cream', /\bface cream\b|फेस क्रीम/iu],
+  ['moisturiser', /\bmoisturi[sz]ers?\b|मॉइस्चराइज़र/iu], ['face cream', /\bface cream\b|\bcreams?\b|फेस क्रीम|क्रीम/iu],
+  ['primer', /\bprimers?\b|प्राइमर/iu], ['powder', /\bpowders?\b|पाउडर/iu],
+  ['toothpaste', /\btooth\s*pastes?\b|टूथपेस्ट/iu], ['biscuit', /\bbiscuits?\b|बिस्कुट/iu],
+  ['chocolate', /\bchocolates?\b|चॉकलेट/iu], ['oil', /\bmustard oil\b|\bcooking oil\b|सरसों/iu],
   ['gift', /\bgifts?\b|उपहार/iu], ['jewellery', /\bjewel(?:l)?ery\b|गहने|आभूषण/iu],
 ];
 const hues = [['red', /\bred\b|लाल/u], ['pink', /\bpink\b|गुलाबी/u], ['mauve', /\bmauve\b|मॉव/u], ['nude', /\bnude\b|न्यूड/u], ['coral', /\bcoral\b|कोरल/u], ['brown', /\bbrown\b|भूरा/u], ['berry', /\bberry\b|बेरी/u], ['purple', /\bpurple\b|बैंगनी/u], ['black', /\bblack\b|काला/u], ['gold', /\bgold(?:en)?\b|सुनहरा/u], ['peach', /\bpeach\b|पीच/u], ['beige', /\bbeige\b|बेज/u]];
@@ -35,7 +41,7 @@ const shortcuts = [
   ['theme', /\b(?:dark|light) (?:mode|theme)\b|(?:डार्क|लाइट) थीम/u], ['viewer', /\b3d(?: viewer| model| view)?\b|थ्री डी/u],
   ['search', /^(?:open )?(?:search|products?(?: page)?|all products)$/u],
 ];
-const roman = /\b(?:dikhao|dikha|batao|btao|chahiye|kitn[aei]|wala|wali|karo|kholo|sasta|andar|rupaye|bhejo|kya|kaise|mujhe|lagao|nahi|hai|tak|khol|rakho|chalao|roko)\b/iu;
+const roman = /\b(?:dikhao|dikha|batao|btao|chahiye|kitn[aei]|wala|wali|karo|kholo|sasta|andar|rupaye|bhejo|kya|kaise|mujhe|lagao|nahi|nhi|hai|hain|tak|khol|rakho|chalao|roko|acch?a|acch?i|kaisa|kaisi|kaun|kauns[aei]|kons[aei]|liye|baare|bare|samjhao|fayda|fayde|farak|lagate|lagana|mein|hum|tum|aap|yaar|bhai|theek|thik|haan|krna|karna|hota|hoti|milega|milegi|sakte|sakti|pooch|puch)\b/iu;
 export const norm = value => normalizeSearch(String(value ?? '')).replace(/[०-९]/g, digit => String('०१२३४५६७८९'.indexOf(digit)));
 export const privateText = value => /(?:\d[\s+().-]*){9,}|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:otp|password|api[ -]?key|access token|pin code)\b|ओटीपी|पासवर्ड/iu.test(value);
 export function preferredLanguage(choice, message, fallback) {
@@ -70,8 +76,8 @@ export function parseRequest(message) {
   const clean = norm(plain
     .replace(budget?.[0] || /(?!) /u, ' ')
     .replace(quantity?.[0] || /(?!) /u, ' ')
-    .replace(/\b(?:show(?: me)?|find(?: me)?|search(?: for)?|tell me|what (?:is|are)|how much|recommend|suggest|need|want|looking for|do you have|please|available|in[ -]stock|affordable|under|below|more|cheaper|cheapest|sasta|sasti|mujhe|mere|batao|btao|dikhao|dikha|dikhana|chahiye|kitn[aei]|ka|ke|ki|ko|kya|kar|karo|hai|hain|hoga|honge|makeup kit|routine|compare|versus|vs|details|about|price of|price|cost|of|for|this|that|shades?|finish|colours?|colors?|in|and|or|the|real|products?|options?|anything|ones?|here|wala|wali|do|i|a|some)\b/giu, ' ')
-    .replace(/मुझे|दिखाओ|दिखाइए|चाहिए|बताओ|बताइए|कितना|कितने|कीमत|रुपये|प्रोडक्ट|शेड|रंग|वाला|वाली|वाले|(?:^|\s)(?:का|के|की|है|हैं|में|से|तक)(?=\s|$)/gu, ' '));
+    .replace(/\b(?:show(?: me)?|find(?: me)?|search(?: for)?|tell me|what (?:is|are)|how (?:much|to|do)|why|when|can i|should i|recommend|suggest|need|want|looking for|do you have|please|available|in[ -]stock|affordable|best|good|better|explain|difference|between|benefits?|uses?|apply|under|below|more|cheaper|cheapest|sasta|sasti|acch?[aei]|sabse|mujhe|mere|batao|btao|bataiye|dikhao|dikha|dikhana|chahiye|kitn[aei]|ka|ke|ki|ko|kya|kar|karo|karna|krna|kaise|kaun|kauns[aei]|kons[aei]|liye|baare|bare|samjhao|fayda|fayde|farak|lagate|lagaye|lagana|use|hai|hain|hoga|honge|hota|hoti|mein|me|se|par|pe|na|yaar|bhai|makeup kit|routine|compare|versus|vs|details|about|price of|price|cost|of|for|this|that|shades?|finish|colours?|colors?|in|and|or|the|real|products?|options?|anything|ones?|here|wala|wali|do|i|a|some)\b/giu, ' ')
+    .replace(/मुझे|दिखाओ|दिखाइए|चाहिए|बताओ|बताइए|समझाओ|कैसे|कौन|क्या|अच्छा|अच्छी|सबसे|लिए|बारे|फ़ायदे|फायदे|फ़र्क|फर्क|लगाते|लगाएं|कितना|कितने|कीमत|रुपये|प्रोडक्ट|शेड|रंग|वाला|वाली|वाले|(?:^|\s)(?:का|के|की|है|हैं|में|से|तक|पर|को|होता|होती)(?=\s|$)/gu, ' '));
   const order = plain.match(/\b(first|second|third|fourth|last|pehla|pehli|dusra|dusri|teesra|teesri)\b|पहला|पहली|दूसरा|दूसरी|तीसरा|तीसरी|आखिरी/u)?.[0];
   return {
     plain, clean, term, colour, shade, finish, undertone, skin,

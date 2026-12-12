@@ -2,7 +2,7 @@ import { effectiveStockVariant, isWholeUnit, priceLine, resolveSellingUnit } fro
 import { catalogue, catalogueItem } from './catalogue-view.js';
 import { publicCategories } from './categories.js';
 import { publicStoreSettings } from './settings.js';
-import { classify } from './sia-provider.js';
+import { answerConversation, classify } from './sia-provider.js';
 import { productVideoReply, videoIntent } from './sia-video.js';
 import { norm, parseRequest, preferredLanguage, privateText, shadeMatches, unitAliases } from './sia-language.js';
 import { actionText, money, productText, translation, words } from './sia-messages.js';
@@ -16,7 +16,8 @@ const generalOffers = parsed => /^(?:(?:current|today|store) )?(?:offers?|deals?
 const selectionQuery = parsed => !!(parsed.shade || parsed.colour || parsed.finish || parsed.undertone || parsed.skin);
 const canShop = policy => policy.mode === 'shopping' && policy.shoppingBag;
 const greetings = /^(?:hi+|hey|hello|namaste|namaskar|नमस्ते|नमस्कार)[! .]*$/iu;
-const generic = /^(?:who are you|help|what can you do|kya kar sakti ho|मदद|आप कौन हैं)[?! .]*$/iu;
+const generic = /^(?:help|मदद)[?! .]*$/iu;
+const adviceQuestion = /\b(?:how (?:to|do|does|can|should)|why|when|what (?:is|are|does|do)|which|better|difference|benefit|benefits|use|apply|routine|advice|tips|safe|good for|bad for|explain|meaning|suggest|recommend|who are you|what can you do|joke|thank)\b|kaise|kyu|kyon|kab|kya hota|farak|antar|fayda|fayde|lagaye|lagate|lagana|use\s*kar|ke baare|samjhao|batao na|kya haal|shukriya|dhanyawad/iu;
 const relativeSearch = /\b(?:cheaper|cheapest|similar|more|other|sast[ai]|same|inme|inke)\b|और|सस्ता|इनमें/u;
 const shadeRequest = /\bshades?\b|शेड/u;
 const bagQuote = /\b(?:bag|cart)\b.*\b(?:total|cost|price)\b|\b(?:total|cost|price)\b.*\b(?:bag|cart)\b|बैग.*कुल|कार्ट.*कुल/u;
@@ -112,10 +113,66 @@ function destinationAllowed(target, policy, user) {
   if (target === 'viewer') return policy.viewer3D;
   return true;
 }
+function safeArithmetic(input) {
+  const cleaned = input.replace(/[,?]/g, '').match(/(?:^|\s)(-?\d+(?:\.\d+)?(?:\s*[+\-*/×÷]\s*-?\d+(?:\.\d+)?)+)(?=\s|$|=)/u)?.[1];
+  if (!cleaned) return null;
+  const expression = cleaned.replace(/×/g, '*').replace(/÷/g, '/');
+  const first = expression.match(/^-?\d+(?:\.\d+)?/)[0];
+  const terms = [...expression.slice(first.length).matchAll(/([+\-*/])\s*(-?\d+(?:\.\d+)?)/g)];
+  if (terms.length > 4) return null;
+  const values = [Number(first)];
+  const ops = [];
+  for (const [, op, operand] of terms) {
+    const num = Number(operand);
+    if (!Number.isFinite(num)) return null;
+    if (op === '*' || op === '/') {
+      const prev = values.pop();
+      if (op === '/' && num === 0) return null;
+      values.push(op === '*' ? prev * num : prev / num);
+    } else {
+      ops.push(op);
+      values.push(num);
+    }
+  }
+  let result = values[0];
+  for (let i = 0; i < ops.length; i++) {
+    result = ops[i] === '+' ? result + values[i + 1] : result - values[i + 1];
+  }
+  return Number.isFinite(result) ? Math.round(result * 10000) / 10000 : null;
+}
+
+function smartLocalFallback(message, { settings, categories, parsed, medicalFlag }, locale) {
+  const math = safeArithmetic(message);
+  if (math !== null) {
+    return translation(locale, `That equals ${math}.`, `इसका उत्तर ${math} है।`, `Iska jawab ${math} hai.`);
+  }
+  if (medicalFlag) return words('medical', locale);
+  if (/\b(?:thank|thanks|thankyou|shukriya|dhanyawad)\b|धन्यवाद|शुक्रिया/iu.test(message)) {
+    return translation(locale,
+      `You're welcome! Let me know anytime if you need help with ${settings.name} or any product question.`,
+      `आपका स्वागत है! ${settings.name} या किसी भी उत्पाद के बारे में कभी भी पूछें।`,
+      `Aapka swagat hai! ${settings.name} ya kisi bhi product ke baare mein kabhi bhi poochh sakte hain.`);
+  }
+  if (parsed.finish || parsed.undertone) {
+    return translation(locale,
+      'You can pick a shade based on undertone: warm shades suit golden/yellow undertones, neutral shades suit balanced tones, and cool shades suit rosy undertones. Want me to show shades in stock?',
+      'आप अंडरटोन के हिसाब से शेड चुन सकते हैं: वॉर्म शेड सुनहरे अंडरटोन के लिए, न्यूट्रल संतुलित टोन के लिए और कूल गुलाबी अंडरटोन के लिए अच्छे रहते हैं।',
+      'Aap undertone ke hisaab se shade chun sakte hain: warm shade golden tone par, neutral balanced tone par aur cool pink tone par achha lagta hai.');
+  }
+  const catNames = (categories || []).slice(0, 6).map(c => (locale === 'hi' && c.nameHi) || c.name).filter(Boolean);
+  const catHint = catNames.length
+    ? translation(locale, ` You can explore ${catNames.join(', ')} in our store.`, ` हमारे स्टोर में ${catNames.join(', ')} उपलब्ध हैं।`, ` Store mein ${catNames.join(', ')} available hain.`)
+    : '';
+  return translation(locale,
+    `I'm SIA, here to help you with products, skincare & makeup tips, store details, or any everyday question.${catHint} Could you share a bit more about what you're looking for?`,
+    `मैं SIA हूँ—आप मुझसे उत्पाद, स्किनकेयर/मेकअप टिप्स, स्टोर की जानकारी या कोई भी सवाल पूछ सकते हैं।${catHint} आप किस बारे में जानना चाहते हैं?`,
+    `Main SIA hoon—aap mujhse products, skincare ya makeup tips, store details ya koi bhi sawaal poochh sakte hain.${catHint} Thoda aur bataiye ki aapko kis cheez ki madad chahiye?`);
+}
+
 function storeAnswer(input, branding, locale) {
   if (/\b(?:privacy|returns?|refund|terms|faq)\b|वापसी|गोपनीयता/u.test(input)) {
     const key = /privacy|गोपनीयता/u.test(input) ? 'privacy' : /return|refund|वापसी/u.test(input) ? 'returns' : /faq/.test(input) ? 'faq' : 'terms';
-    return publicLabel(branding.policies?.[key], 1400) || words('noContact', locale);
+    return publicLabel(branding.policies?.[key], 1400) || '';
   }
   const details = [];
   if (/hours|timing|time|open|closed|बंद|समय|कब खुल/u.test(input) && (branding.opens || branding.closes || branding.closedDay)) {
@@ -126,7 +183,7 @@ function storeAnswer(input, branding, locale) {
   if (/address|location|पता/u.test(input) && branding.address) details.push(translation(locale, 'Address: ', 'पता: ', 'Pata: ') + branding.address);
   if (/phone|contact|support|फ़ोन|संपर्क/u.test(input) && branding.phone) details.push(translation(locale, 'Store phone: ', 'स्टोर का फ़ोन: ', 'Dukaan ka phone: ') + branding.phone);
   if (/whatsapp/.test(input) && branding.whatsapp) details.push('WhatsApp: ' + branding.whatsapp);
-  return details.join('\n') || words('noContact', locale);
+  return details.join('\n');
 }
 
 async function readCatalogue(data, settings, zone, signal, filters) {
@@ -230,7 +287,7 @@ export async function answerSia(input, { config, zone, user, signal }) {
   if (memory.pending === 'kit' && parsed.max !== undefined && !parsed.term && !parsed.clean) parsed.kit = true;
   if (greetings.test(parsed.plain)) return respond('greeting', { mood: 'welcome' });
   if (generic.test(parsed.plain)) return respond('help');
-  if (/\b(?:cure|treat|medication|diagnos[ei]|side effects|pregnan[ct])\b|इलाज|बीमारी|गर्भवती/u.test(parsed.plain)) return respond('medical');
+  const medicalFlag = /\b(?:cure|treat|medication|diagnos[ei]|side effects|pregnan[ct])\b|इलाज|बीमारी|गर्भवती/u.test(parsed.plain);
 
   const settings = await publicStoreSettings();
   const policy = settings.experience;
@@ -251,7 +308,8 @@ export async function answerSia(input, { config, zone, user, signal }) {
   };
   if (infoPattern.test(parsed.plain) && !parsed.term && !parsed.confirmAdd) {
     if (parsed.navigation && /support|सहायता/u.test(parsed.plain)) return nav('support');
-    return respond(locale => storeAnswer(parsed.plain, settings.branding, locale), { actions: [{ kind: 'navigate', target: 'support' }] });
+    const published = storeAnswer(parsed.plain, settings.branding, locales[0]);
+    if (published) return respond(locale => storeAnswer(parsed.plain, settings.branding, locale), { actions: [{ kind: 'navigate', target: 'support' }] });
   }
   if (/\b(?:shopping pass|shopping qr|qr code|generate qr|qr kaise)\b|शॉपिंग पास|क्यूआर/u.test(parsed.plain) && !parsed.term) {
     if (!canShop(policy) || !policy.qrCheckout) return respond('stopped');
@@ -386,15 +444,31 @@ export async function answerSia(input, { config, zone, user, signal }) {
     else if (parsed.show && !parsed.confirmAdd && !parsed.kit && (q || category) && !single) actions.push({ kind: 'navigate', target: 'search', query: q, ...categoryFilter });
     if (parsed.kit) return respond(locale => words('budgetKit', locale) + ' ' + translation(locale, 'Total ', 'कुल ', 'Total ') + money(kitTotal, currency, locale) +
       '.\n' + cards.map(card => productText(card, locale, currency)).join('\n'), { cards, actions, kitTotal, mood: 'success' });
+    if (adviceQuestion.test(parsed.plain) && !parsed.confirmAdd && (!parsed.compare || /\b(?:difference|better|which)\b|फर्क|अंतर|बेहतर/iu.test(parsed.plain))) {
+      const selectedRow = (activeId || input.product) && rows[0] ? cards[0] : null;
+      const aiReply = await answerConversation(config, {
+        message,
+        language,
+        storeName: settings.name,
+        branding: settings.branding,
+        categories: categoryRows,
+        products: cards,
+        selectedProduct: selectedRow,
+        history: input.history,
+        medicalNote: medicalFlag,
+      }, signal);
+      if (aiReply?.parts?.length) {
+        return { mode: 'assisted', language, currency, memory: replyMemory, parts: aiReply.parts, cards, actions, mood: 'success' };
+      }
+    }
     return respond(locale => (single ? '' : words(parsed.navigation || parsed.confirmAdd ? 'choose' : parsed.compare ? 'compare' : 'options', locale) + '\n') +
       cards.map(card => productText(card, locale, currency)).join('\n'), { cards, actions, mood: 'success' });
   }
-  if (!selectionQuery(parsed) && !parsed.confirmAdd && !parsed.navigation && !parsed.kit && !parsed.qty && !parsed.max && !parsed.unit) {
+  if (!selectionQuery(parsed) && !parsed.confirmAdd && !parsed.navigation && !parsed.kit && !parsed.qty && !parsed.max && !parsed.unit && !adviceQuestion.test(parsed.plain)) {
     const intent = await classify(config, parsed.clean.slice(0, 180), signal);
-    if (intent) {
+    if (intent && intent !== 'catalogue') {
       mode = 'assisted';
-      if (intent === 'greeting') return respond('greeting');
-      if (intent === 'hours') return respond(locale => storeAnswer('hours', settings.branding, locale));
+      if (intent === 'hours' && storeAnswer('hours', settings.branding, locales[0])) return respond(locale => storeAnswer('hours', settings.branding, locale));
       if (intent === 'support') return nav('support');
       if (['home', 'categories', 'search', 'offers', 'login', 'register', 'bills', 'recent', 'list', 'favourites'].includes(intent)) return nav(intent);
     }
@@ -405,5 +479,30 @@ export async function answerSia(input, { config, zone, user, signal }) {
     const choices = rows.filter(Boolean).map(row => productFact(row, {}, settings, canAdd)).filter(Boolean);
     if (choices.length) return respond('choose', { cards: choices });
   }
-  return respond(parsed.finish || parsed.undertone ? 'unknownFinish' : (parsed.clean || parsed.term || parsed.stockOnly || budgetQuery(parsed) ? 'missing' : 'help'), { mood: 'notice' });
+
+  let selectedProduct = null;
+  const openProductId = activeId || input.product || context.selected?.id || memory.selected;
+  if (openProductId) {
+    const openRow = await readOne(openProductId, settings, zone);
+    if (openRow) selectedProduct = productFact(openRow, {}, settings, canAdd);
+  }
+  const sampleRows = browse && !signal?.aborted
+    ? await readCatalogue({ availability: 'in', limit: 10 }, settings, zone, signal, false)
+    : [];
+  const sampleFacts = sampleRows.map(row => productFact(row, {}, settings, canAdd)).filter(Boolean).slice(0, 8);
+  const aiReply = await answerConversation(config, {
+    message,
+    language,
+    storeName: settings.name,
+    branding: settings.branding,
+    categories: categoryRows,
+    products: sampleFacts,
+    selectedProduct,
+    history: input.history,
+    medicalNote: medicalFlag,
+  }, signal);
+  if (aiReply?.parts?.length) {
+    return { mode: 'assisted', language, currency, memory: replyMemory, parts: aiReply.parts, mood: 'success' };
+  }
+  return respond(locale => smartLocalFallback(message, { settings, categories: categoryRows, parsed, medicalFlag }, locale), { mood: 'success' });
 }

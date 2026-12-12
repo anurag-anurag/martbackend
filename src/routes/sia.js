@@ -21,9 +21,14 @@ const memory = z.object({
   max: budget.optional(), selected: id.optional(), results: z.array(id).max(5).optional(),
   pending: z.enum(['kit']).optional(),
 }).strict();
+const historyTurn = z.object({
+  role: z.enum(['user', 'assistant']),
+  text: z.string().trim().min(1).max(1500),
+}).strict();
 const prompt = z.object({
-  message: z.string().trim().min(1).max(400), language: z.enum(languages).default('auto'),
+  message: z.string().trim().min(1).max(800), language: z.enum(languages).default('auto'),
   siteLanguage: z.enum(['en', 'hi']).optional(), context: context.optional(), memory: memory.optional(), product: id.optional(),
+  history: z.array(historyTurn).max(8).optional(),
 }).strict();
 
 const suggestionPrompt = z.object({
