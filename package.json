@@ -29,6 +29,7 @@
     "zod": "^4.1.0"
   },
   "devDependencies": {
+    "jsqr": "^1.4.0",
     "mongodb-memory-server": "^10.2.0",
     "supertest": "^7.1.0"
   }

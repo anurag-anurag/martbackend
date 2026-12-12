@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import jsQR from 'jsqr';
+import QRCode from 'qrcode';
 import mongoose from 'mongoose';
 import { chromium } from 'playwright';
 import { experienceDefaults } from '../src/constants/experience.js';
@@ -62,6 +63,12 @@ after(async () => {
 });
 
 const visible = locator => locator.waitFor({state:'visible',timeout:12000});
+async function chooseOption(control, name) {
+  await control.click();
+  const listId = await control.getAttribute('aria-controls');
+  assert.ok(listId, 'Dropdown should open its option list');
+  await control.page().locator('[id="' + listId + '"]').getByRole('option',{name,exact:true}).click();
+}
 const capture=(page,name)=>process.env.BROWSER_SCREENSHOT_DIR?page.screenshot({path:process.env.BROWSER_SCREENSHOT_DIR+'/refinement-'+name+'.png'}):Promise.resolve();
 async function downloadBill(page,button,name) {
   const [download]=await Promise.all([page.waitForEvent('download'),button.click()]);
@@ -109,11 +116,11 @@ const mobileAccount = async (page,signedIn) => {
   else await visible(account.getByRole('link',{name:'Sign in',exact:true}));
   await account.getByRole('button',{name:'Close',exact:true}).click();
 };
-test('shopping QR shows shop contact and opens WhatsApp with the current order',{timeout:60000},async()=>{
+test('billing pass shows shop contact and opens WhatsApp with the current order',{timeout:60000},async()=>{
   const context=await browser.newContext({viewport:{width:1024,height:768},reducedMotion:'reduce'});
   const page=await context.newPage();
   page.setDefaultTimeout(12000);
-  const shopper='QR Confirmation Shopper';
+  const shopper='Billing Pass Confirmation Shopper';
   try {
     await StoreSettings.updateOne({key:'store'},{$unset:{phone:1,branding:1}});
     await Product.updateOne({sku:'BROWSER-SPIN'},{$set:{mrp:25000}});
@@ -132,30 +139,51 @@ test('shopping QR shows shop contact and opens WhatsApp with the current order',
     const pass=page.getByRole('dialog',{name:'Your shopping pass'});
     const createPass=async()=>{
       await addRice();
-      await page.getByRole('button',{name:'Generate Shopping QR'}).click();
+      await page.getByRole('button',{name:'Create Billing Pass'}).click();
       await page.getByLabel('Customer full name').fill(shopper);
       await page.getByRole('button',{name:'Create shopping pass'}).click();
-      await visible(pass.getByRole('img',{name:'Shopping request QR code'}));
-      return pass.locator('.pass-reference').textContent();
+      await visible(pass.getByRole('img',{name:/CODE 128 barcode/}));
+      return pass.locator('.billing-pass-reference strong').textContent();
     };
     const fallbackReference=await createPass();
     const confirmation=pass.getByRole('region',{name:'Confirm your order'});
-    const qr=pass.getByRole('img',{name:'Shopping request QR code'});
-    const notice=pass.getByText('Order QR · Not for payment / भुगतान के लिए नहीं',{exact:true});
+    assert.equal(await pass.locator('.billing-pass').getByRole('region',{name:'Confirm your order'}).count(),1);
+    const barcode=pass.getByRole('img',{name:/CODE 128 barcode/});
+    const firstTheme=await pass.locator('.billing-pass').evaluate(card=>getComputedStyle(card).backgroundColor);
+    await page.locator('html').evaluate(node=>node.classList.toggle('dark'));
+    const alternateTheme=await pass.locator('.billing-pass').evaluate(card=>getComputedStyle(card).backgroundColor);
+    assert.notEqual(alternateTheme,firstTheme,'Billing pass surface should follow the active theme');
+    await page.locator('html').evaluate(node=>node.classList.toggle('dark'));
+    assert.equal(await pass.locator('.billing-pass-reference strong').textContent(),fallbackReference);
+    const title=pass.getByRole('heading',{name:'Billing counter pass',exact:true});
+    const referenceLabel=pass.getByText('Order reference',{exact:true});
+    const notice=pass.locator('.billing-pass-warning');
+    await visible(title);
+    await visible(referenceLabel);
     await visible(notice);
+    assert.match(await notice.textContent(),/Not for payment.*भुगतान के लिए नहीं/u);
+    const layout=await Promise.all([title,barcode,referenceLabel,notice,confirmation].map(element=>element.boundingBox()));
+    for(let index=1;index<layout.length;index++) {
+      assert.ok(layout[index].y>=layout[index-1].y+layout[index-1].height-1,'Pass content follows the scanning and confirmation order');
+    }
     await visible(pass.getByText('Order pass ready',{exact:true}));
-    await visible(confirmation.getByRole('heading',{name:'Confirm order by'}));
+    const confirmationLabel=confirmation.getByRole('heading',{name:'Confirm order by'});
+    await visible(confirmationLabel);
+    await visible(confirmation.getByRole('link',{name:'Call to confirm order'}));
+    const labelBox=await confirmationLabel.boundingBox();
+    const callBox=await confirmation.getByRole('link',{name:'Call to confirm order'}).boundingBox();
+    assert.ok(labelBox.x+labelBox.width<=callBox.x,'Confirmation label should sit to the left of the contact icons');
     const copy=pass.getByRole('button',{name:'Copy reference'});
     assert.equal((await copy.textContent()).trim(),'');
     assert.equal(await copy.locator('svg').count(),1);
-    assert.equal(await pass.getByRole('region',{name:'Shopping request QR',exact:true}).getByRole('button',{name:'Copy reference'}).count(),0);
     const call=pass.getByRole('link',{name:'Call to confirm order'});
     const share=pass.getByRole('link',{name:'WhatsApp order details'});
     await visible(share);
-    await visible(pass.getByText('+91 73888 63514',{exact:true}));
     const item=pass.locator('.pass-item').filter({hasText:'Aged Basmati Rice'});
     await visible(item.getByText('Qty 1 packet',{exact:true}));
     await visible(item.getByText('₹150 each',{exact:true}));
+    await visible(pass.locator('.pass-facts').getByText('Shop mobile',{exact:true}));
+    assert.equal(await pass.locator('.pass-facts').getByText('+91 73888 63514',{exact:true}).count(),1);
     assert.doesNotMatch(await item.textContent(),/×/);
     assert.equal((await call.textContent()).trim(),'');
     assert.equal((await share.textContent()).trim(),'');
@@ -165,8 +193,18 @@ test('shopping QR shows shop contact and opens WhatsApp with the current order',
     assert.ok(fallbackChat.searchParams.get('text').includes('Customer: '+shopper));
     for(const [width,height] of [[320,640],[390,844],[640,900],[768,1024],[820,1180],[1366,900]]) {
       await page.setViewportSize({width,height});
-      assert.ok(await notice.evaluate(line=>line.scrollWidth<=line.clientWidth),`Bilingual notice should fit at ${width}px`);
-      assert.ok((await qr.boundingBox()).width<=174);
+      assert.ok(await notice.evaluate(line=>line.scrollWidth<=line.clientWidth),`Payment warning should fit at ${width}px`);
+      assert.ok((await barcode.boundingBox()).width>180);
+      assert.ok(await referenceLabel.evaluate(label=>label.scrollWidth<=label.clientWidth));
+      assert.ok((await barcode.boundingBox()).width<=420);
+      if(width>640) {
+        const barcodeCard=await pass.locator('.billing-pass').boundingBox();
+        const orderDetails=await pass.locator('.shopping-pass-details').boundingBox();
+        assert.ok(orderDetails.x>=barcodeCard.x+barcodeCard.width-1,'Order details should sit to the right of the barcode');
+        const layout=await pass.locator('.shopping-pass').boundingBox();
+        const footer=await pass.locator('.pass-footer').boundingBox();
+        assert.ok(footer.y>=layout.y+layout.height-1,'Pass actions should remain below the pass and order details');
+      }
       await visible(call);
       await visible(share);
       assert.ok(await confirmation.evaluate(section=>section.scrollWidth<=section.clientWidth));
@@ -181,13 +219,11 @@ test('shopping QR shows shop contact and opens WhatsApp with the current order',
     }
     await page.setViewportSize({width:320,height:640});
     await page.waitForFunction(()=>!document.querySelector('.toast-rich'));
-    const {data:qrPixels,info:qrImage}=await sharp(await qr.screenshot()).ensureAlpha().raw().toBuffer({resolveWithObject:true});
-    assert.equal(jsQR(new Uint8ClampedArray(qrPixels),qrImage.width,qrImage.height)?.data,fallbackReference);
     await page.setViewportSize({width:1024,height:768});
     await StoreSettings.updateOne({key:'store'},{$set:{phone:'+91 (98765) 43212','branding.whatsapp':'+91 90000 11111'}});
+    await page.evaluate(()=>sessionStorage.removeItem('sgs-shopping-session-v1'));
     await page.reload();
     const reference=await createPass();
-    await visible(pass.getByText('+91 (98765) 43212',{exact:true}));
     assert.equal(await pass.getByRole('link',{name:'Call to confirm order'}).getAttribute('href'),'tel:+919876543212');
     await visible(share);
     const opened=page.waitForEvent('popup');
@@ -198,14 +234,14 @@ test('shopping QR shows shop contact and opens WhatsApp with the current order',
     assert.equal(destination.origin,'https://wa.me');
     assert.equal(destination.pathname,'/919000011111');
     const text=destination.searchParams.get('text');
-    assert.ok(text.includes('Shopping QR reference: '+reference));
+    assert.ok(text.includes('Billing pass reference: '+reference));
     assert.ok(text.includes('Customer: '+shopper));
     assert.match(text,/Aged Basmati Rice — Qty 1 packet · ₹150 each · Total ₹150/);
     assert.match(text,/Estimated total: ₹150/);
     await chat.close();
     await pass.getByRole('button',{name:'Add more items'}).click();
     await addRice();
-    await page.getByRole('button',{name:'Add to active QR · '+reference}).click();
+    await page.getByRole('button',{name:'Add to active pass · '+reference}).click();
     await visible(share);
     const updatedText=new URL(await share.getAttribute('href')).searchParams.get('text');
     assert.match(updatedText,/Aged Basmati Rice — Qty 2 packet · ₹150 each · Total ₹300/);
@@ -228,13 +264,17 @@ test('startup is visible without JavaScript and the storefront can retry an unav
     await page.goto(url);
     await visible(page.getByRole('status').filter({ hasText:'Loading the store' }));
     await page.unroute('**/*', blockScript);
-    await page.route('**/api/v1/**', route => route.fulfill({ status:503,
-      json:{ message:'The store backend is temporarily unavailable.' } }));
+    await page.addInitScript(()=>{
+      globalThis.addEventListener('smartmart-startup-retry',()=>{globalThis.fixtureStartupRetry=true;});
+    });
+    await page.route('**/api/v1/**', async route => {
+      if (await page.evaluate(()=>globalThis.fixtureStartupRetry===true)) return route.continue();
+      return route.fulfill({status:503,json:{message:'The store backend is temporarily unavailable.'}});
+    });
     await page.reload();
     const splash = page.getByRole('region',{name:'Store startup'});
     await visible(splash.getByText('Could not connect to the store. Please try again.'));
     await visible(splash.getByRole('link',{name:'Reload',exact:true}));
-    await page.unroute('**/api/v1/**');
     await splash.getByRole('button',{name:'Retry Connection'}).click();
     await visible(page.getByRole('button',{ name:'Aged Basmati Rice' }).first());
     await splash.waitFor({state:'detached'});
@@ -275,7 +315,7 @@ test('mobile app navigation, swipe gallery, checkout controls and toast placemen
     await page.getByRole('button',{name:'Clear history'}).click();
     await page.getByRole('button',{name:'Filters',exact:true}).click();
     const filters=page.getByRole('dialog',{name:'Filters and sorting'});
-    await filters.getByLabel('Sort products').selectOption('name');
+    await chooseOption(filters.getByLabel('Sort products'), 'Name');
     await filters.getByRole('button',{name:'Apply filters'}).click();
     await filters.waitFor({state:'hidden'});
     await appNav(page).getByRole('button',{name:'Home',exact:true}).click();
@@ -284,6 +324,7 @@ test('mobile app navigation, swipe gallery, checkout controls and toast placemen
     await image.scrollIntoViewIfNeeded();
     assert.equal(await card.getByRole('button',{name:'Next image'}).count(),0);
     assert.equal(await card.getByRole('button',{name:'3D View'}).count(),0);
+    await visible(card.getByRole('button',{name:/Read product information/}));
     const box=await image.boundingBox();
     const touch=await context.newCDPSession(page);
     const y=box.y+box.height/2;
@@ -452,14 +493,21 @@ test('tablet kiosk supports theme persistence, Hindi, customer session and a req
   await page.getByRole('button',{name:'Toggle image zoom'}).click();
   await page.getByRole('button',{name:'Favourite',exact:true}).click();
   await page.getByRole('button',{name:'Add to bag',exact:true}).click();
-  await page.getByRole('button',{name:'Shopping bag 1'}).click();
-  await page.getByRole('button',{name:'Generate Shopping QR'}).click();
-  assert.equal(await page.getByLabel('Customer full name').inputValue(),customer.name);
-  await page.getByRole('button',{name:'Create shopping pass'}).click();
-  await visible(page.getByRole('img',{name:'Shopping request QR code'}));
-  const code = await page.getByText(/^[0-9A-F]{10}$/).textContent();
-  const qr = await page.getByRole('img',{name:'Shopping request QR code'}).getAttribute('src');
-  await capture(page,'shopping-bag-qr');
+  await visible(page.getByRole('button',{name:'Shopping bag 1',exact:true}));
+  await page.reload();
+  await page.getByRole('button',{name:'Shopping bag 1',exact:true}).click();
+  await page.getByRole('button',{name:'Create Billing Pass'}).click();
+  await visible(page.getByRole('img',{name:/CODE 128 barcode/}));
+  assert.equal(await page.getByRole('dialog',{name:'Customer details'}).count(),0);
+  const code = await page.locator('.billing-pass-reference strong').textContent();
+  await page.reload();
+  await page.getByRole('button',{name:'Shopping bag 0',exact:true}).click();
+  await visible(page.getByRole('img',{name:/CODE 128 barcode/}));
+  assert.equal(await page.locator('.billing-pass-reference strong').textContent(),code);
+  const barcodePng=await page.getByRole('img',{name:/CODE 128 barcode/}).screenshot();
+  const barcodeData='data:image/png;base64,'+barcodePng.toString('base64');
+  const legacyQr=await QRCode.toDataURL(code,{margin:4,width:384,errorCorrectionLevel:'M'});
+  await capture(page,'shopping-bag-billing-pass');
   const requestStock = await Product.findOne({sku:'BROWSER-RICE'});
   assert.equal(requestStock.quantity,3000);
   await page.getByRole('button',{name:'Close',exact:true}).click();
@@ -513,7 +561,7 @@ test('tablet kiosk supports theme persistence, Hindi, customer session and a req
   const billing=admin.getByRole('button',{name:'WhatsApp Billing',exact:true});
   await shopping.press('Enter');await billing.click();
   assert.equal(await shopping.getAttribute('aria-expanded'),'true');
-  assert.equal(await admin.getByLabel('WhatsApp Billing Mode').inputValue(),'free');
+  assert.equal(await admin.getByLabel('WhatsApp Billing Mode').textContent(),'Free WhatsApp Sharing');
   await admin.getByRole('button',{name:'Toggle dark mode'}).click();
   await shopping.click();
   await admin.evaluate(()=>globalThis.scrollTo(0,0));
@@ -540,20 +588,24 @@ test('tablet kiosk supports theme persistence, Hindi, customer session and a req
   }
   await admin.getByRole('link',{name:'Point of sale',exact:true}).click();
   await admin.getByRole('button',{name:'Enter Reference Number'}).click();
-  await visible(admin.getByRole('textbox',{name:'Shopping request code'}));
-  const manual=admin.getByRole('textbox',{name:'Shopping request code'});
+  await visible(admin.getByRole('textbox',{name:'Name, mobile or billing reference'}));
+  const manual=admin.getByRole('textbox',{name:'Name, mobile or billing reference'});
   await manual.fill(code);
   await manual.press('Enter');
   await visible(admin.getByText('In Billing · '+code,{exact:true}));
   await capture(admin,'manual-reference-lookup');
   await admin.getByRole('button',{name:'Clear bill'}).click();
-  await admin.getByRole('button',{name:'Scan Customer Shopping QR'}).click();
-  await capture(admin,'pos-qr-scanner');
-  await admin.getByLabel('Scan from image').setInputFiles({name:'shopping-request.png',mimeType:'image/png',buffer:Buffer.from(qr.split(',')[1],'base64')});
+  await admin.getByRole('button',{name:'Scan Customer Billing Pass Barcode'}).click();
+  await capture(admin,'pos-billing-pass-scanner');
+  await admin.getByLabel('Scan from image').setInputFiles({name:'billing-pass.png',mimeType:'image/png',buffer:barcodePng});
   await visible(admin.getByText('In Billing · '+code,{exact:true}));
 
   await admin.getByRole('button',{name:'Clear bill'}).click();
-  await admin.getByRole('button',{name:'Scan Customer Shopping QR'}).click();
+  await admin.getByRole('button',{name:'Scan Customer Billing Pass Barcode'}).click();
+  await admin.getByLabel('Scan from image').setInputFiles({name:'legacy-shopping-qr.png',mimeType:'image/png',buffer:Buffer.from(legacyQr.split(',')[1],'base64')});
+  await visible(admin.getByText('In Billing · '+code,{exact:true}));
+
+  await admin.getByRole('button',{name:'Clear bill'}).click();
   await admin.evaluate(encoded=>{
     const g=globalThis;
     Object.defineProperty(g.navigator.mediaDevices,'getUserMedia',{configurable:true,value:async()=>{
@@ -569,8 +621,8 @@ test('tablet kiosk supports theme persistence, Hindi, customer session and a req
       track.stop=()=>{clearInterval(timer);stop();g.document.body.dataset.mockCameraStopped='true';};
       return stream;
     }});
-  },qr);
-  await admin.getByRole('button',{name:'Enable camera'}).click();
+  },barcodeData);
+  await admin.getByRole('button',{name:'Scan Customer Billing Pass Barcode'}).click();
   await visible(admin.getByText('In Billing · '+code,{exact:true}));
   assert.equal(await admin.locator('body').getAttribute('data-mock-camera-stopped'),'true');
 
@@ -611,7 +663,7 @@ test('tablet kiosk supports theme persistence, Hindi, customer session and a req
   await form.getByRole('button',{name:'Copy SKU',exact:true}).click();
   await visible(form.getByRole('button',{name:'SKU copied',exact:true}));
   await form.getByLabel('Product name',{exact:true}).fill('Steel Spice Tin');
-  await form.getByLabel('Category',{exact:true}).selectOption({label:'Grocery'});
+  await chooseOption(form.getByLabel('Category',{exact:true}), 'Grocery');
   await form.getByLabel('Selling price',{exact:true}).fill('129');
   const file=await sharp({create:{width:80,height:60,channels:3,background:'#98776e'}}).png().toBuffer();
   const [photo]=await Promise.all([admin.waitForEvent('filechooser'),form.getByRole('button',{name:'Upload image',exact:true}).first().click()]);
@@ -657,7 +709,7 @@ test('tablet kiosk supports theme persistence, Hindi, customer session and a req
   await staffForm.getByLabel('Full name').fill('Test Till Operator');
   await staffForm.getByLabel('Email',{exact:true}).fill('till@browser.test');
   await staffForm.getByLabel('Password (at least 12 characters)',{exact:true}).fill(randomBytes(16).toString('hex'));
-  await staffForm.getByLabel('Role',{exact:true}).selectOption('Cashier');
+  await chooseOption(staffForm.getByLabel('Role',{exact:true}), 'Cashier');
   await staffForm.getByRole('button',{name:'Save',exact:true}).click();
   const staffRow=admin.getByRole('row',{name:/Test Till Operator/});
   await visible(staffRow);
@@ -752,7 +804,7 @@ test('premium kiosk supports drawers, gallery controls, product views, voice and
   await assistant.getByRole('button',{name:'Pause',exact:true}).click();
   await assistant.getByRole('button',{name:'Resume',exact:true}).click();
   await assistant.getByRole('button',{name:'Stop',exact:true}).click();
-  await assistant.getByLabel('Voice language').selectOption('hi');
+  await chooseOption(assistant.getByLabel('Voice language'), 'हिन्दी');
   const hindiAssistant=page.getByRole('dialog',{name:'आवाज़ सहायक'});
   await visible(hindiAssistant.getByText(/बिक्री मूल्य/));
   await visible(hindiAssistant.getByRole('button',{name:'चलाएं',exact:true}));
@@ -891,13 +943,12 @@ test('Owner mode changes reach open kiosks and preserve an existing bag',{timeou
     await owner.getByRole('button',{name:'Customer Shopping Controls',exact:true}).click();
     assert.equal(await owner.getByRole('radio',{name:'Catalogue Only Mode'}).isChecked(),true);
     await owner.getByRole('radio',{name:'Enable Customer Shopping'}).check();
-    await owner.getByRole('switch',{name:'Enable QR Shopping Requests'}).uncheck();
+    await owner.getByRole('switch',{name:'Enable Billing Pass Scanning'}).uncheck();
     await save();
     await bag.click();
     await kiosk.getByRole('button',{name:'Generate shopping request'}).click();
-    await kiosk.getByRole('button',{name:'Create shopping pass'}).click();
     await visible(kiosk.getByText(/^[A-F0-9]{10}$/));
-    assert.equal(await kiosk.getByRole('img',{name:'Shopping request QR code'}).count(),0);
+    assert.equal(await kiosk.getByRole('img',{name:/CODE 128 barcode/}).count(),0);
     assert.equal((await Product.findOne({sku:'BROWSER-RICE'})).quantity,3000);
     await visible(owner.getByRole('heading',{name:'Customer Experience'}));
   } finally {await context.close();}
@@ -933,7 +984,7 @@ test('visible cards advance their photos independently and identify unavailable 
     assert.ok(Math.abs(transitions[0][0]-transitions[1][0])>50);
     await page.getByRole('button',{name:'Filters',exact:true}).click();
     const filterDialog=page.getByRole('dialog',{name:'Filters and sorting'});
-    await filterDialog.getByLabel('Availability',{exact:true}).selectOption('out');
+    await chooseOption(filterDialog.getByLabel('Availability',{exact:true}), 'Out of stock');
     await filterDialog.getByRole('button',{name:'Apply filters'}).click();
     await visible(other);
     assert.equal(await rice.count(),0);
@@ -980,14 +1031,14 @@ test('Owner pricing, public branding and notification preferences work across po
     const form=admin.getByRole('dialog',{name:'Add product'});
     await admin.waitForFunction(el=>/^SGS-\d{3,}$/.test(el.value),await form.getByLabel('SKU',{exact:true}).elementHandle());
     await form.getByLabel('Product name',{exact:true}).fill('Copper Bowl Offer');
-    await form.getByLabel('Category',{exact:true}).selectOption({label:'Grocery'});
+    await chooseOption(form.getByLabel('Category',{exact:true}), 'Grocery');
     await form.getByLabel('Original MRP',{exact:true}).fill('499');
     await form.getByLabel('Selling price',{exact:true}).fill('399');
     assert.equal(await form.getByLabel('Discount percentage',{exact:true}).inputValue(),'20');
-    await form.getByLabel('Price entry',{exact:true}).selectOption('percentage');
+    await chooseOption(form.getByLabel('Price entry',{exact:true}), 'Calculate from discount %');
     await form.getByLabel('Discount percentage',{exact:true}).fill('25');
     assert.equal(await form.getByLabel('Selling price',{exact:true}).inputValue(),'374.25');
-    await form.getByLabel('Price entry',{exact:true}).selectOption('selling');
+    await chooseOption(form.getByLabel('Price entry',{exact:true}), 'Enter selling price');
     await form.getByLabel('Selling price',{exact:true}).fill('399');
     await form.getByRole('button',{name:'Add to Offers',exact:true}).click();
     await form.getByRole('button',{name:'Add New arrival',exact:true}).click();
@@ -1098,6 +1149,10 @@ test('guest login reminder, bag transfer, private pass, automatic POS and tablet
   admin.setDefaultTimeout(12000);
   kiosk.setDefaultTimeout(12000);
   try{
+    const registration=await fetch(url+'/api/v1/customer/register',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(customer),
+    });
+    assert.ok([201,409].includes(registration.status));
     await admin.goto(url+'/admin/settings/customer-shopping');
     await admin.getByLabel('Email',{exact:true}).fill(staff.email);
     await admin.getByLabel('Password',{exact:true}).fill(staff.password);
@@ -1107,7 +1162,7 @@ test('guest login reminder, bag transfer, private pass, automatic POS and tablet
     const allow=admin.getByRole('radio',{name:'Allow Guest Shopping'});
     const reminderSetting=admin.getByRole('switch',{name:'Enable Login Reminder'});
     await allow.check();
-    await admin.getByRole('switch',{name:'Enable QR Shopping Requests'}).check();
+    await admin.getByRole('switch',{name:'Enable Billing Pass Scanning'}).check();
     await admin.getByRole('switch',{name:'Require Mobile Number'}).check();
     const save=async()=>{
       await admin.getByRole('button',{name:'Save shopping controls'}).click();
@@ -1129,7 +1184,7 @@ test('guest login reminder, bag transfer, private pass, automatic POS and tablet
     const reminder=kiosk.getByRole('dialog',{name:'Welcome to Surya General Store'});
     assert.equal(await reminder.count(),0);
     await openAccount(kiosk);
-    await kiosk.getByRole('button',{name:'My Bills'}).click();
+    await kiosk.getByRole('dialog',{name:'Account'}).getByRole('button',{name:'My Bills',exact:true}).click();
     await kiosk.clock.fastForward(5400);
     assert.equal(await reminder.count(),0);
     await kiosk.getByRole('dialog',{name:'My Bills'}).getByRole('button',{name:'Close',exact:true}).click();
@@ -1139,8 +1194,6 @@ test('guest login reminder, bag transfer, private pass, automatic POS and tablet
     await reminder.getByRole('button',{name:'Continue as Guest'}).click();
     await kiosk.clock.fastForward(5500);
     assert.equal(await reminder.count(),0);
-    await openAccount(kiosk);
-    await kiosk.getByRole('button',{name:'New customer',exact:true}).click();
     await kiosk.clock.runFor(5200);
     assert.equal(await reminder.count(),0);
     await kiosk.reload();
@@ -1165,14 +1218,15 @@ test('guest login reminder, bag transfer, private pass, automatic POS and tablet
     await mobileAccount(kiosk,true);
     await visible(kiosk.getByRole('button',{name:'Shopping bag 1',exact:true}));
     await openAccount(kiosk);
-    await kiosk.getByRole('button',{name:'New customer',exact:true}).click();
+    await kiosk.getByRole('button',{name:customer.name,exact:true}).click();
+    await kiosk.getByRole('button',{name:'Log out',exact:true}).click();
     await mobileAccount(kiosk,false);
     await visible(kiosk.getByRole('button',{name:'Shopping bag 0',exact:true}));
     assert.equal((await kiosk.request.get(url+'/api/v1/auth/session',{headers:{'X-Store-Portal':'customer'}})).status(),200);
     await add();
     await rice.getByRole('button',{name:'Add to favourites'}).click();
     await kiosk.getByRole('button',{name:'Shopping bag 1',exact:true}).click();
-    await kiosk.getByRole('button',{name:'Generate Shopping QR'}).click();
+    await kiosk.getByRole('button',{name:'Create Billing Pass'}).click();
     await kiosk.getByLabel('Customer full name').fill('Private Shopper');
     await kiosk.getByLabel('Mobile number',{exact:true}).fill('1122334455');
     await kiosk.getByRole('button',{name:'Create shopping pass'}).click();
@@ -1180,10 +1234,10 @@ test('guest login reminder, bag transfer, private pass, automatic POS and tablet
     await kiosk.getByLabel('Mobile number',{exact:true}).fill('+91 98765 43210');
     await kiosk.getByRole('button',{name:'Create shopping pass'}).click();
     const pass=kiosk.getByRole('dialog',{name:'Your shopping pass'});
-    await visible(pass.getByRole('img',{name:'Shopping request QR code'}));
+    await visible(pass.getByRole('img',{name:/CODE 128 barcode/}));
     await visible(pass.getByText('+91 ••••••3210',{exact:true}));
     assert.equal(await pass.getByText('9876543210',{exact:true}).count(),0);
-    const reference=await pass.getByText(/^[0-9A-F]{10}$/).textContent();
+    const reference=await pass.locator('.billing-pass-reference strong').textContent();
     await capture(kiosk,'guest-shopping-pass');
     await downloadBill(kiosk,pass.getByRole('button',{name:'Download Shopping Summary'}),'shopping-summary');
     await kiosk.evaluate(()=>{globalThis.print=()=>{document.body.dataset.printed='yes';};});
@@ -1191,7 +1245,7 @@ test('guest login reminder, bag transfer, private pass, automatic POS and tablet
     assert.equal(await kiosk.locator('body').getAttribute('data-printed'),'yes');
     await kiosk.emulateMedia({media:'print'});
     const printArea=kiosk.locator('.print-document .shopping-pass');
-    await visible(printArea.locator('img[alt="Shopping request QR code"]'));
+    await visible(printArea.locator('svg.billing-pass-barcode'));
     assert.equal(await printArea.locator('button').count(),0);
     await assertSinglePrintPage(kiosk,'printed-shopping-pass');
     await kiosk.emulateMedia({media:'screen'});
@@ -1200,9 +1254,10 @@ test('guest login reminder, bag transfer, private pass, automatic POS and tablet
     await signInWithMobile(kiosk);
     await mobileAccount(kiosk,true);
     await admin.getByRole('link',{name:'Point of sale',exact:true}).click();
-    await admin.getByRole('button',{name:'Pending Shopping Requests'}).click();
-    await admin.getByLabel('Search by customer name or mobile').fill('9876543210');
-    await admin.getByRole('button',{name:'Search pending requests'}).click();
+    await admin.getByRole('button',{name:'Pending Shopping Requests'}).press('Enter');
+    const pending=admin.getByRole('dialog',{name:'Shopping requests',exact:true});
+    await pending.getByRole('textbox',{name:'Name, mobile or billing reference'}).fill('9876543210');
+    await pending.getByRole('button',{name:'Search shopping requests'}).click();
     const request=admin.getByRole('row').filter({hasText:'Private Shopper'});
     await visible(request.getByText('Private Shopper',{exact:true}));
     await request.getByRole('button',{name:'Open in POS'}).click();
@@ -1219,7 +1274,7 @@ test('guest login reminder, bag transfer, private pass, automatic POS and tablet
     await kiosk.clock.runFor(5700);
     await mobileAccount(kiosk,true);
     await openAccount(kiosk);
-    await kiosk.getByRole('button',{name:'My Bills',exact:true}).click();
+    await kiosk.getByRole('dialog',{name:'Account'}).getByRole('button',{name:'My Bills',exact:true}).click();
     const bills=kiosk.getByRole('dialog',{name:'My Bills'});
     const guestBill=bills.getByRole('listitem').filter({hasText:guestInvoice.number});
     await visible(guestBill.getByText('Paid',{exact:true}));
@@ -1227,11 +1282,12 @@ test('guest login reminder, bag transfer, private pass, automatic POS and tablet
     await downloadBill(kiosk,guestBill.getByRole('button',{name:'Download PDF',exact:true}),'final-invoice');
     await kiosk.reload();
     await openAccount(kiosk);
-    await kiosk.getByRole('button',{name:'My Bills',exact:true}).click();
+    await kiosk.getByRole('dialog',{name:'Account'}).getByRole('button',{name:'My Bills',exact:true}).click();
     await bills.getByText(guestInvoice.number,{exact:true}).waitFor({state:'detached'});
     await bills.getByRole('button',{name:'Close',exact:true}).click();
     await openAccount(kiosk);
-    await kiosk.getByRole('button',{name:'New customer',exact:true}).click();
+    await kiosk.getByRole('button',{name:customer.name,exact:true}).click();
+    await kiosk.getByRole('button',{name:'Log out',exact:true}).click();
     await mobileAccount(kiosk,false);
     await admin.getByRole('dialog',{name:'Payment successful'}).getByRole('button',{name:'Close',exact:true}).click();
     await staffLink(admin,'Customer Experience','Settings');
@@ -1443,7 +1499,7 @@ test('multi-unit selling, pack pricing, offer hints, and POS multi-unit checkout
     await admin.getByRole('button',{name:'Add product',exact:true}).click();
     const form=admin.getByRole('dialog',{name:'Add product'});
     await form.getByLabel('Product name',{exact:true}).fill('Surya Herbal Shampoo');
-    await form.getByLabel('Category',{exact:true}).selectOption({label:'Grocery'});
+    await chooseOption(form.getByLabel('Category',{exact:true}), 'Grocery');
     await form.getByLabel('Selling price',{exact:true}).fill('2');
     const unitSection=form.locator('details').filter({hasText:'Selling Units & Quantity Pricing'});
     await unitSection.locator('summary').click();
@@ -1459,12 +1515,16 @@ test('multi-unit selling, pack pricing, offer hints, and POS multi-unit checkout
     await page.goto(url);
     const card=page.locator('#products .showroom-card').filter({hasText:'Surya Herbal Shampoo'});
     await visible(card);
-    await card.getByRole('button',{name:/Mala \(16\)/}).click();
-    await visible(card.getByText('₹25',{exact:true}));
-    await visible(card.getByText('Save ₹7',{exact:true}));
-    await card.getByRole('button',{name:/Add to bag/}).click();
+    await card.getByRole('button',{name:/^(?:View details|Product details)/}).click();
+    const detail=page.getByRole('dialog',{name:'Surya Herbal Shampoo'});
+    const units=detail.locator('.detail-unit-options');
+    await units.getByRole('button',{name:/Mala \(16 piece\)/}).click();
+    const price=detail.locator('.detail-price-box');
+    await visible(price.getByText('₹25',{exact:true}));
+    await visible(price.getByText('Save ₹7',{exact:true}));
+    await detail.getByRole('button',{name:'Add to bag',exact:true}).click();
+    await detail.waitFor({state:'hidden'});
     await visible(page.getByRole('button',{name:'Shopping bag 1',exact:true}));
-    await card.getByRole('button',{name:/piece/i}).click();
     await card.getByRole('button',{name:/Add to bag/}).click();
     await visible(page.getByRole('button',{name:'Shopping bag 2',exact:true}));
     await page.getByRole('button',{name:'Shopping bag 2',exact:true}).click();
@@ -1481,7 +1541,7 @@ test('multi-unit selling, pack pricing, offer hints, and POS multi-unit checkout
     await admin.getByLabel('Scan barcode or SKU').fill('890777700016');
     await admin.getByRole('button',{name:'Add scanned product'}).click();
     await visible(admin.getByText(/Mala \(16 piece\)/));
-    await visible(admin.locator('.pos-pay-bar').getByText('₹25',{exact:true}));
+    await visible(admin.locator('.bill-totals .grand-total').getByText('₹25',{exact:true}));
     await admin.getByRole('button',{name:'Complete sale'}).click();
     await visible(admin.getByRole('dialog',{name:'Payment successful'}));
     const savedProduct=await Product.findOne({name:'Surya Herbal Shampoo'}).lean();
