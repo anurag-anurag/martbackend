@@ -46,8 +46,8 @@ function heading(document, title, description) {
     .moveDown(1.4);
 }
 const goldenLogo=readFileSync(new URL('../assets/golden-surya.png',import.meta.url));
-const ink='#292139', purple='#5E4383', cream='#FFF4DB', gold='#FFCE75';
-const muted='#59516A', border='#E5DDEE', pale='#F5F0FA', white='#FFFFFF';
+const ink='#211D2C', purple='#342C40', cream='#FFF8E7', gold='#E8B574';
+const muted='#66584B', border='#E5D9C7', pale='#FFFCF5', white='#FFFFFF';
 const padding=42;
 const width=doc=>doc.page.width-padding*2;
 const date=(value,zone)=>new Intl.DateTimeFormat('en-IN',{dateStyle:'medium',timeStyle:'short',timeZone:zone}).format(new Date(value));

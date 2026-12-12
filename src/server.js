@@ -11,8 +11,9 @@ import { startWhatsappWorker } from "./jobs/whatsapp.js";
 import { startTelemetryFlush } from "./developer/telemetry.js";
 
 const config = getConfig();
+const hostedDevelopment = config.NODE_ENV === "development" && config.MONGODB_URI.startsWith("mongodb+srv:");
 try {
-  await connect(config);
+  await connect(config, { initialize: !hostedDevelopment });
 } catch (error) {
   await mongoose.disconnect().catch(() => {});
   if (error.code === "ENOTFOUND")
@@ -41,29 +42,25 @@ try {
   );
 }
 const app = createApp(config);
-const stopTelemetry = startTelemetryFlush(config);
 const server = http.createServer(app);
 const io = attachLive(app, server, config);
-const stopGeneration = startGenerationWorker(
-  app.get("generation"),
-  app.get("uploads"),
-  io,
-  app.get("media"),
-);
-const stopAlerts = startAlertJob(io, config.STORE_TIMEZONE);
-const stopWhatsapp = startWhatsappWorker(config, io);
+// Hosted data can already have workers running on the deployed server.
+const stopTelemetry = hostedDevelopment ? null : startTelemetryFlush(config);
+const stopJobs = hostedDevelopment ? [] : [
+  startGenerationWorker(app.get("generation"), app.get("uploads"), io, app.get("media")),
+  startAlertJob(io, config.STORE_TIMEZONE),
+  startWhatsappWorker(config, io),
+];
 server.listen(config.PORT, config.HOST, () => {
   const host = config.HOST.includes(":") && !config.HOST.startsWith("[") ? `[${config.HOST}]` : config.HOST;
   console.log("MongoDB connected");
-  console.log(`SmartMart 360 backend: http://${host}:${config.PORT}`);
+  console.log(`Surya General Store backend: http://${host}:${config.PORT}`);
 });
 for (const signal of ["SIGINT", "SIGTERM"])
   process.once(signal, () => {
-    stopAlerts();
-    stopWhatsapp();
-    stopGeneration();
+    stopJobs.forEach(stop => stop());
     io.close(async () => {
-      await stopTelemetry();
+      await stopTelemetry?.();
       await mongoose.disconnect();
       process.exit(0);
     });

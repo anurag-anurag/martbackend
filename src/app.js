@@ -28,6 +28,7 @@ import { GenerationJob } from './models/generation-job.js';
 import { createMediaStore,generatedModelKey,isPublicUpload } from './services/media-storage.js';
 import { configuredEngine } from './services/image-to-3d.js';
 import { uploadRoutes } from './routes/uploads.js';
+import { creativeRoutes } from './routes/creative.js';
 import { registerWhatsappWebhook,whatsappRoutes } from './routes/whatsapp.js';
 import { csvAndJsonPolicy,handleError,limit,requestLog } from './middlewares/http.js';
 
@@ -91,6 +92,7 @@ export function createApp(config) {
   }
   api.use(authRoutes(config),settingsRoutes,experienceRoutes,notificationsRoutes);
   api.use(uploadRoutes(media),generationRoutes,whatsappRoutes());
+  api.use(creativeRoutes(media));
   api.use(siaRoutes(config), productVideoRoutes(config));
   api.use(customerRoutes,staffRoutes,catalog,inventory,sales,reports);
   api.use((_req,res) => res.status(404).json({ message:'API route not found.' }));

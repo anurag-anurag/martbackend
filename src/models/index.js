@@ -20,6 +20,7 @@ import { Notification } from './notification.js';
 import { AuditLog } from './audit-log.js';
 import { StoreSettings } from './store-settings.js';
 import { Bootstrap } from './bootstrap.js';
+import { CreativeAsset, CreativeDesign, CreativeEvent } from './creative.js';
 
 export * from '../constants/retail.js';
 export * from './role.js';
@@ -66,4 +67,7 @@ export const allModels = [
   YouTubeDailyQuota,
   GenerationJob,
   Counter,
+  CreativeAsset,
+  CreativeDesign,
+  CreativeEvent,
 ];

@@ -6,15 +6,26 @@ import { allModels, AuditLog, Role, ROLES, StoreSettings } from '../models.js';
 import { STAFF, SALES, STOCK, MANAGEMENT } from '../auth.js';
 import { ensureSkuCounter } from '../services/sku.js';
 
-export async function connect(config) {
+export async function connect(config, { initialize = true } = {}) {
   if (config.MONGODB_URI.startsWith('mongodb+srv:') && config.MONGODB_DNS_SERVERS?.length) {
     setServers(config.MONGODB_DNS_SERVERS);
   }
-  await mongoose.connect(config.MONGODB_URI, { serverSelectionTimeoutMS: 7000, autoIndex: true });
+  await mongoose.connect(config.MONGODB_URI, {
+    serverSelectionTimeoutMS: initialize ? 12000 : 20000,
+    autoIndex: initialize,
+    autoCreate: initialize,
+    ...(config.MONGODB_URI.startsWith('mongodb+srv:') && { family: 4 }),
+    ...(!initialize && { maxPoolSize: 5 }),
+  });
   const topology = await mongoose.connection.db.admin().command({ hello: 1 });
   if (!topology.setName && topology.msg !== 'isdbgrid') {
     await mongoose.disconnect();
     throw new Error('MongoDB needs a replica set or a sharded cluster for retail transactions.');
+  }
+  if (!initialize) {
+    const store = await StoreSettings.exists({ key: 'store' });
+    if (!store) throw new Error('The configured development database has no store settings.');
+    return;
   }
   await Promise.all([...allModels,...productAiModels].map(async model => {
     try {

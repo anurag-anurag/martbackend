@@ -8,9 +8,10 @@ import mongoose from 'mongoose';
 const uploadName='[a-f0-9-]{36}(?:-(?:display|small))?\\.(?:jpg|png|webp|glb|gltf)';
 const publicPattern=new RegExp('^'+uploadName+'$');
 const storedPattern=new RegExp('^(?:'+uploadName+'|\\.original-photos/[a-f0-9-]{36}\\.(?:jpg|png|webp)|\\.generation/[a-f0-9]{24}/model\\.glb)$');
+const creativePattern = /^\.creative\/[a-f0-9-]{36}(?:\.(?:jpg|png|webp)|-(?:display|small)\.webp|-fallback\.png)$/;
 const types={'.jpg':'image/jpeg','.png':'image/png','.webp':'image/webp','.glb':'model/gltf-binary','.gltf':'model/gltf+json'};
 export const isPublicUpload=name=>publicPattern.test(name);
-export const isStoredMedia=name=>storedPattern.test(name);
+export const isStoredMedia=name=>storedPattern.test(name)||creativePattern.test(name);
 export const generatedModelKey=id=>'.generation/'+id+'/model.glb';
 
 function checkedPath(directory,key) {

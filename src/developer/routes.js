@@ -11,6 +11,7 @@ import { configurationManifest } from './configuration-manifest.js';
 import { databaseReady } from '../config/database.js';
 import { monitorBridge } from './server-monitor.js';
 import { mountLoginAccounts } from './login-accounts.js';
+import { creativeMetrics } from '../routes/creative.js';
 
 const note = z.object({ title: z.string().trim().min(1).max(100), content: z.string().trim().max(12000) }).strict();
 const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -38,6 +39,7 @@ export function developerRoutes(config) {
   router.use(express.json({ limit: '32kb' }), cookieParser(), limit(60_000, 150, 'Try again later.'));
   mountDeveloperAuth(router, config);
   mountLoginAccounts(router);
+  router.get('/media/creative', async (_req, res) => res.json(await creativeMetrics()));
 
   const monitor=monitorBridge(config);
   router.get('/server/monitor',async(_req,res)=>{

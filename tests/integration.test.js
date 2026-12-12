@@ -72,6 +72,47 @@ after(async () => {
   if(path.dirname(path.resolve(testUploads))===path.resolve(tmpdir())&&path.basename(testUploads).startsWith('smartmart-upload-'))await rm(testUploads,{recursive:true});
 });
 
+test('Creative Studio deduplicates private originals and exposes only approved campaign artwork', async () => {
+  const owner = supertest.agent(server);
+  const cashierAgent = supertest.agent(server);
+  const endpoint = '/api/v1/admin/creative';
+  await owner.post('/api/v1/auth/login').send({ ...credentials, portal: 'staff' }).expect(200);
+  await cashierAgent.post('/api/v1/auth/login').send({ ...cashier, portal: 'staff' }).expect(200);
+  await cashierAgent.get(endpoint + '/assets').expect(403);
+  await request.get(endpoint + '/designs').expect(401);
+  const original = await sharp({ create: { width: 26, height: 24, channels: 4, background: '#e8b574' } }).png().toBuffer();
+  const upload = () => owner.post(endpoint + '/assets').field('name', 'Creative fixture').field('source', 'canva')
+    .attach('image', original, { filename: 'original.png', contentType: 'image/png' }).expect(201);
+  const asset = (await upload()).body;
+  assert.equal((await upload()).body._id, asset._id);
+  assert.equal((await owner.get(endpoint + '/assets').expect(200)).body.total, 1);
+  const originalPath = asset.url.replace('/display', '/original');
+  assert.deepEqual((await owner.get(originalPath).expect(200)).body, original);
+  await request.get(originalPath).expect(401);
+  const artwork = asset.url.replace('/admin', '');
+  await request.get(artwork).expect(404);
+  const config = { headline: 'Fixture', message: '', background: '#211D2C', foreground: '#FFF8E7', accent: '#E8B574',
+    imagePosition: 'right', imageScale: 1, pricePosition: 'inline', fontScale: 1,
+    gradient: true, offerBadge: true, decoration: true, branding: true, variant: '' };
+  const draft = { title: 'Fixture campaign', template: 'Royal Amethyst', format: 'desktop-banner', config, image: asset._id };
+  await owner.post(endpoint + '/designs').send({ ...draft, canvaUrl: 'https://not-canva.example/design/test' }).expect(400);
+  const { _id } = (await owner.post(endpoint + '/designs').send(draft).expect(201)).body;
+  const path = endpoint + '/designs/' + _id;
+  const date = offset => new Date(Date.now() + offset).toISOString();
+  await owner.post(path + '/approve').send({ placement: 'hero', startsAt: date(60_000), endsAt: date(120_000) }).expect(200);
+  assert.equal((await request.get('/api/v1/creative').expect(200)).body.hero, null);
+  await request.get(artwork).expect(404);
+  await owner.post(path + '/unpublish').send({}).expect(200);
+  await owner.post(path + '/approve').send({ placement: 'hero', startsAt: date(-60_000), endsAt: date(60_000) }).expect(200);
+  assert.equal((await request.get('/api/v1/creative').expect(200)).body.hero.url, artwork);
+  await request.get(artwork).expect('Content-Type', /image\/webp/).expect(200);
+  await request.get(artwork.replace('/display', '/fallback')).expect('Content-Type', /image\/png/).expect(200);
+  await owner.put(path).send(draft).expect(409);
+  await owner.post(path + '/unpublish').send({}).expect(200);
+  await request.get(artwork).expect(404);
+  assert.deepEqual((await owner.get(originalPath).expect(200)).body, original);
+});
+
 test('accounts, catalogue, stock, billing, receipts and reports share a real MongoDB replica set',{timeout:90000},async t => {
   let category,supplier,product,requestId,saleId;
   const auth = async (agent,body,portal) => agent.post('/api/auth/login').send({...body,portal});

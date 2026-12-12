@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import jsQR from 'jsqr';
+import JsBarcode from 'jsbarcode';
 import QRCode from 'qrcode';
 import mongoose from 'mongoose';
 import { chromium } from 'playwright';
@@ -116,6 +117,47 @@ const mobileAccount = async (page,signedIn) => {
   else await visible(account.getByRole('link',{name:'Sign in',exact:true}));
   await account.getByRole('button',{name:'Close',exact:true}).click();
 };
+
+test('premium storefront fits representative widths and Creative Studio exports and saves a product poster',{timeout:90000},async () => {
+  const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  try {
+    await page.goto(url);
+    await visible(page.locator('.showroom-hero h1'));
+    for (const width of [320, 360, 390, 430, 600, 768, 820, 1024, 1280, 1440, 1920]) {
+      await page.setViewportSize({ width, height: width < 640 ? 844 : 768 });
+      assert.ok(await noOverflow(page), 'Storefront overflow at ' + width);
+      const visual = await page.locator('.showroom-hero img').first().boundingBox();
+      assert.ok(visual?.width >= (width < 640 ? 85 : 200), 'Hero artwork should remain prominent at ' + width);
+    }
+    await page.setViewportSize({ width: 844, height: 390 });
+    assert.ok(await noOverflow(page), 'Storefront overflow in phone landscape');
+    await page.goto(url + '/admin/creative-studio');
+    await page.getByLabel('Email', { exact: true }).fill(staff.email);
+    await page.getByLabel('Password', { exact: true }).fill(staff.password);
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await visible(page.getByRole('heading', { name: 'Creative Studio', exact: true }));
+    for (const width of [320, 390, 768, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 844 });
+      assert.ok(await noOverflow(page), 'Creative Studio overflow at ' + width);
+    }
+    await page.getByRole('searchbox', { name: 'Find an existing product' }).fill('Aged Basmati');
+    await page.getByRole('button', { name: /Aged Basmati Rice BROWSER-RICE/ }).click();
+    await visible(page.getByRole('heading', { name: 'Live preview' }));
+    await visible(page.getByText('₹150', { exact: true }));
+    const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download', exact: true }).click()]);
+    assert.equal(await download.failure(), null);
+    const metadata = await sharp(await download.path()).metadata();
+    assert.deepEqual([metadata.width, metadata.height, metadata.format], [1080, 1080, 'png']);
+    await page.getByRole('button', { name: 'Save rendered artwork', exact: true }).click();
+    await visible(page.getByText('Poster artwork saved to your draft.'));
+    await page.getByRole('button', { name: 'Saved designs' }).click();
+    await visible(page.getByRole('heading', { name: 'Surya store promotion', exact: true }));
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
 test('billing pass shows shop contact and opens WhatsApp with the current order',{timeout:60000},async()=>{
   const context=await browser.newContext({viewport:{width:1024,height:768},reducedMotion:'reduce'});
   const page=await context.newPage();
@@ -265,19 +307,33 @@ test('startup is visible without JavaScript and the storefront can retry an unav
     await visible(page.getByRole('status').filter({ hasText:'Loading the store' }));
     await page.unroute('**/*', blockScript);
     await page.addInitScript(()=>{
+      globalThis.localStorage.setItem('smartmart-public-branding',JSON.stringify({
+        storeName:'SmartMart 360',tagline:'',brandColor:'#7254a3',theme:'dark',
+      }));
       globalThis.addEventListener('smartmart-startup-retry',()=>{globalThis.fixtureStartupRetry=true;});
     });
     await page.route('**/api/v1/**', async route => {
-      if (await page.evaluate(()=>globalThis.fixtureStartupRetry===true)) return route.continue();
+      if (await page.evaluate(()=>globalThis.fixtureStartupRetry===true)) {
+        if (!route.request().url().endsWith('/settings')) return route.continue();
+        const response = await route.fetch();
+        const settings = await response.json();
+        return route.fulfill({response,json:{...settings,name:'SmartMart 360',branding:{...settings.branding,storeName:'SmartMart 360'}}});
+      }
       return route.fulfill({status:503,json:{message:'The store backend is temporarily unavailable.'}});
     });
     await page.reload();
     const splash = page.getByRole('region',{name:'Store startup'});
-    await visible(splash.getByText('Could not connect to the store. Please try again.'));
-    await visible(splash.getByRole('link',{name:'Reload',exact:true}));
-    await splash.getByRole('button',{name:'Retry Connection'}).click();
+    await visible(splash.getByRole('heading',{name:'Surya General Store'}));
+    await visible(splash.getByText('Discover more. Shop smarter.'));
+    const retry = splash.getByRole('button',{name:'Try again',exact:true});
+    await visible(retry);
+    assert.equal(await splash.getByRole('progressbar').isVisible(),true);
+    assert.equal(await splash.getByRole('link',{name:'Reload page',exact:true}).isVisible(),false);
+    assert.equal(await splash.evaluate(node=>getComputedStyle(node).getPropertyValue('--start-card').trim()),'#342c40');
+    await retry.click();
     await visible(page.getByRole('button',{ name:'Aged Basmati Rice' }).first());
     await splash.waitFor({state:'detached'});
+    assert.equal(await page.title(),'Surya General Store');
   } finally {
     await context.close();
   }
@@ -388,7 +444,7 @@ test('startup applies the saved light and dark theme and cached branding before 
       await visible(splash.getByText('Fresh finds for every day'));
       assert.equal(await page.locator('html').getAttribute('data-theme'),theme);
       assert.deepEqual(await splash.evaluate(node=>({surface:getComputedStyle(node).getPropertyValue('--start-surface').trim(),scheme:getComputedStyle(node).colorScheme,motion:getComputedStyle(node.querySelector('.startup-orbits i')).animationName})),
-        {surface:theme==='light'?'#f8f5ef':'#100e16',scheme:theme,motion:'none'});
+        {surface:theme==='light'?'#fff8e7':'#211d2c',scheme:theme,motion:'none'});
       assert.equal(await page.locator('link[rel="icon"]').getAttribute('href'),'/media/grocery.svg');
       assert.ok(await noOverflow(page));
       await capture(page,'startup-'+theme);
@@ -505,14 +561,13 @@ test('tablet kiosk supports theme persistence, Hindi, customer session and a req
   await visible(page.getByRole('img',{name:/CODE 128 barcode/}));
   assert.equal(await page.locator('.billing-pass-reference strong').textContent(),code);
   const barcodePng=await page.getByRole('img',{name:/CODE 128 barcode/}).screenshot();
-  const barcodeData='data:image/png;base64,'+barcodePng.toString('base64');
   const legacyQr=await QRCode.toDataURL(code,{margin:4,width:384,errorCorrectionLevel:'M'});
   await capture(page,'shopping-bag-billing-pass');
   const requestStock = await Product.findOne({sku:'BROWSER-RICE'});
   assert.equal(requestStock.quantity,3000);
   await page.getByRole('button',{name:'Close',exact:true}).click();
   await openAccount(page);
-  await page.getByRole('button',{name:customer.name,exact:true}).click();
+  await page.getByRole('dialog',{name:'Account',exact:true}).getByRole('button',{name:customer.name,exact:true}).click();
   await page.getByRole('button',{name:'Log out'}).click();
   await mobileAccount(page,false);
   assert.equal(await page.getByRole('button',{name:'Shopping bag 0'}).count(),1);
@@ -606,23 +661,38 @@ test('tablet kiosk supports theme persistence, Hindi, customer session and a req
   await visible(admin.getByText('In Billing · '+code,{exact:true}));
 
   await admin.getByRole('button',{name:'Clear bill'}).click();
-  await admin.evaluate(encoded=>{
+  const validBarcode={}, differentBarcode={};
+  JsBarcode(validBarcode,code,{format:'CODE128B'});
+  JsBarcode(differentBarcode,(code[0]==='A'?'B':'A')+code.slice(1),{format:'CODE128B'});
+  const validBars=validBarcode.encodings[0].data;
+  // Change one symbol while preserving the checksum to simulate a bad camera read.
+  const badBars=validBars.slice(0,11)+differentBarcode.encodings[0].data.slice(11,22)+validBars.slice(22);
+  await admin.evaluate(({validBars,badBars})=>{
     const g=globalThis;
+    Object.defineProperty(g,'BarcodeDetector',{configurable:true,value:undefined});
     Object.defineProperty(g.navigator.mediaDevices,'getUserMedia',{configurable:true,value:async()=>{
-      const picture=new g.Image();
-      picture.src=encoded;
-      await picture.decode();
       const canvas=g.document.createElement('canvas');
-      canvas.width=picture.naturalWidth;canvas.height=picture.naturalHeight;
+      canvas.width=720;canvas.height=540;
       const ctx=canvas.getContext('2d');
-      ctx.drawImage(picture,0,0);
-      const stream=canvas.captureStream(12),track=stream.getVideoTracks()[0],stop=track.stop.bind(track);
-      const timer=setInterval(()=>ctx.drawImage(picture,0,0),70);
+      let bars=badBars;
+      const draw=()=>{
+        ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
+        ctx.fillStyle='#000';
+        const left=(canvas.width-bars.length*3)/2;
+        for(let index=0;index<bars.length;index++)if(bars[index]==='1')ctx.fillRect(left+index*3,185,3,170);
+      };
+      draw();
+      const stream=canvas.captureStream(20),track=stream.getVideoTracks()[0],stop=track.stop.bind(track);
+      const timer=setInterval(draw,50);
+      g.showValidBarcode=()=>{bars=validBars;draw();};
       track.stop=()=>{clearInterval(timer);stop();g.document.body.dataset.mockCameraStopped='true';};
       return stream;
     }});
-  },barcodeData);
+  },{validBars,badBars});
   await admin.getByRole('button',{name:'Scan Customer Billing Pass Barcode'}).click();
+  await admin.waitForFunction(()=>document.querySelector('.pos-scanner-preview video')?.currentTime>=.3);
+  await visible(admin.getByText('Fit the whole barcode between the corners.',{exact:true}));
+  await admin.evaluate(()=>globalThis.showValidBarcode());
   await visible(admin.getByText('In Billing · '+code,{exact:true}));
   assert.equal(await admin.locator('body').getAttribute('data-mock-camera-stopped'),'true');
 
@@ -1218,7 +1288,7 @@ test('guest login reminder, bag transfer, private pass, automatic POS and tablet
     await mobileAccount(kiosk,true);
     await visible(kiosk.getByRole('button',{name:'Shopping bag 1',exact:true}));
     await openAccount(kiosk);
-    await kiosk.getByRole('button',{name:customer.name,exact:true}).click();
+    await kiosk.getByRole('dialog',{name:'Account',exact:true}).getByRole('button',{name:customer.name,exact:true}).click();
     await kiosk.getByRole('button',{name:'Log out',exact:true}).click();
     await mobileAccount(kiosk,false);
     await visible(kiosk.getByRole('button',{name:'Shopping bag 0',exact:true}));
@@ -1286,7 +1356,7 @@ test('guest login reminder, bag transfer, private pass, automatic POS and tablet
     await bills.getByText(guestInvoice.number,{exact:true}).waitFor({state:'detached'});
     await bills.getByRole('button',{name:'Close',exact:true}).click();
     await openAccount(kiosk);
-    await kiosk.getByRole('button',{name:customer.name,exact:true}).click();
+    await kiosk.getByRole('dialog',{name:'Account',exact:true}).getByRole('button',{name:customer.name,exact:true}).click();
     await kiosk.getByRole('button',{name:'Log out',exact:true}).click();
     await mobileAccount(kiosk,false);
     await admin.getByRole('dialog',{name:'Payment successful'}).getByRole('button',{name:'Close',exact:true}).click();
@@ -1477,7 +1547,7 @@ test('uniform cards, sticky product close controls, and compact theme-aware foot
       const s=getComputedStyle(el);
       return { cols:s.gridTemplateColumns.split(' ').length, overflowX:el.scrollWidth-el.clientWidth };
     });
-    assert.equal(desktopCols.cols,4);
+    assert.ok(desktopCols.cols >= 6, 'Expected at least six compact columns at 1440px');
     assert.ok(desktopCols.overflowX<=1,'Paginated grid overflowed horizontally: '+desktopCols.overflowX);
   }finally{await page.close();}
 });

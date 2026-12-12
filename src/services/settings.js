@@ -2,7 +2,7 @@ import { Expense, Payment, Purchase, Sale, StoreSettings } from '../models.js';
 import { audit,transaction } from '../db.js';
 import { requireThat } from '../domain.js';
 
-import { brandingOf } from './branding.js';
+import { brandingOf,storeDisplayName } from './branding.js';
 import { experienceOf } from './experience.js';
 
 export const unitPricingDefaults = Object.freeze({
@@ -20,7 +20,8 @@ export function unitPolicyOf(row) {
 }
 
 export async function storeSettings() {
-  return StoreSettings.findOne({key:'store'}).lean();
+  const row = await StoreSettings.findOne({key:'store'}).lean();
+  return row && { ...row, name: storeDisplayName(row.name) };
 }
 export async function publicStoreSettings() {
   const row=await storeSettings();
@@ -37,8 +38,9 @@ export async function updateSettings(actor,data) {
       for(const model of [Sale,Purchase,Expense,Payment]) requireThat(!await model.exists({}).session(session),409,'Currency can be changed before the first financial entry.');
     }
     row.set(data);
+    if (data.name !== undefined) row.name = storeDisplayName(row.name);
     await row.save({session});
     await audit(actor,'update','settings','store',{fields:Object.keys(data)},session);
-    return row;
+    return { ...row.toObject(), name: storeDisplayName(row.name) };
   });
 }

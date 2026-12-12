@@ -5,7 +5,7 @@ const fields=Object.fromEntries(Object.entries(experienceDefaults).map(([key,val
 
 export const StoreSettings = model("StoreSettings", {
   key: str({ unique: true, default: "store" }),
-  name: str({ default: "SmartMart 360" }),
+  name: str({ default: "Surya General Store" }),
   logo: str(),
   demo: { type: Boolean, default: false },
   address: str(),

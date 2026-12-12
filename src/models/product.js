@@ -4,6 +4,8 @@ export const ProductVariant = embedded({
   key: str(req),
   name: str(req),
   color: str(),
+  shadeNumber: str(),
+  finish: str(),
   barcode: str(),
   price: integer({ default: undefined }),
   mrp: integer({ default: undefined }),

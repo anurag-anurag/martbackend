@@ -5,7 +5,7 @@ import { parse } from 'csv-parse/sync';
 import { GenerationJob } from '../models/generation-job.js';
 import { Customer, InventoryBatch, InventoryMovement, Notification, Product, Purchase, Sale } from '../models.js';
 import { audit, transaction } from '../db.js';
-import { escapeRegex, requireThat } from '../domain.js';
+import { escapeRegex, requireThat, sellableFilter } from '../domain.js';
 import * as v from '../validation.js';
 import { maybeQueueModel } from '../services/generation-queue.js';
 import { notify,stockAlerts } from '../notifications.js';
@@ -34,6 +34,39 @@ export const listProducts = async (req, res) => {
   if (data.photos==='only') filter.images={$regex:/^[/]uploads[/].+[.](?:jpg|jpeg|png|webp)$/i};
   if (req.query.status === 'active') filter.status = 'active';
   const visible = req.user.role === 'Cashier' ? activeProductFields : undefined;
+  if (data.availability === 'in' || data.availability === 'out') {
+    const pipeline = [
+      { $match: filter },
+      {
+        $lookup: {
+          from: InventoryBatch.collection.name,
+          localField: '_id',
+          foreignField: 'product',
+          pipeline: [
+            { $match: { quantity: { $gt: 0 }, ...sellableFilter() } },
+            { $project: { quantity: 1 } },
+          ],
+          as: '_sellableBatches',
+        },
+      },
+      { $set: { _available: { $sum: '$_sellableBatches.quantity' } } },
+      { $match: data.availability === 'in' ? { _available: { $gt: 0 } } : { _available: { $lte: 0 } } },
+    ];
+    const projectStage = visible
+      ? { $project: Object.fromEntries(visible.split(' ').map(field => [field, 1])) }
+      : { $project: { _sellableBatches: 0, _available: 0 } };
+    const [countResult, rows] = await Promise.all([
+      Product.aggregate([...pipeline, { $count: 'total' }]),
+      Product.aggregate([
+        ...pipeline,
+        { $sort: { name: 1, _id: 1 } },
+        { $skip: (data.page - 1) * data.limit },
+        { $limit: data.limit },
+        projectStage,
+      ]),
+    ]);
+    return res.json({ items: await augment(rows), total: countResult[0]?.total || 0 });
+  }
   const rows = await Product.find(filter).select(visible).sort({ name: 1, _id: 1 }).skip((data.page - 1) * data.limit).limit(data.limit).lean();
   res.json({ items: await augment(rows), total: await Product.countDocuments(filter) });
 };
