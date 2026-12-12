@@ -71,6 +71,8 @@ const schema = z.object({
   PRODUCT_SERPAPI_KEY: z.string().trim().max(256).default(""),
   PRODUCT_GEMINI_API_KEY: z.string().trim().max(256).default(""),
   AI_DAILY_NEURON_LIMIT: z.coerce.number().int().min(0).max(10000).default(9000),
+  SERVER_MONITOR_URL: z.string().trim().max(200).default(""),
+  SERVER_MONITOR_BRIDGE_SECRET: z.string().trim().max(256).default(""),
   DEVELOPER_ENABLED: z.enum(["true", "false"]).default("false"),
   DEVELOPER_TELEMETRY: z.enum(["true", "false"]).default("false"),
   DEVELOPER_RETENTION_DAYS: z.coerce.number().int().min(7).max(90).default(30),

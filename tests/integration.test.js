@@ -254,10 +254,12 @@ test('accounts, catalogue, stock, billing, receipts and reports share a real Mon
       assert.equal(retry.body._id,saleId);
       assert.equal(retry.body.cost,undefined);
       assert.equal((await Product.findById(product._id)).quantity,1000);
-      const completedRequest=await ShoppingRequest.findById(requestId).select('code').lean();
+      const submittedRequest=await ShoppingRequest.findById(requestId).select('code status').lean();
+      const billed=winnerBody===body;
+      assert.equal(submittedRequest.status,billed?'completed':'processing');
       await ShoppingRequest.updateOne({_id:requestId},{$set:{expiresAt:new Date(Date.now()-1000)}});
-      await cashierClient.post('/api/admin/requests/retrieve').send({code:completedRequest.code}).expect(409)
-        .then(row=>assert.equal(row.body.message,'This shopping request has already been billed.'));
+      const retrieval=await cashierClient.post('/api/admin/requests/retrieve').send({code:submittedRequest.code}).expect(billed?409:410);
+      assert.equal(retrieval.body.message,billed?'This shopping request has already been billed.':'This shopping request has expired.');
       assert.equal(persisted.cost,2400);
       assert.equal(persisted.net,4500);
       assert.equal(persisted.tax,225);

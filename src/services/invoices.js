@@ -1,5 +1,4 @@
 import PDFDocument from "pdfkit";
-import QRCode from "qrcode";
 import { readFileSync } from "node:fs";
 
 const amount = (value, currency = "INR") =>
@@ -57,25 +56,17 @@ function text(doc,value,x,y,span,{size=10,color=ink,bold=false,align='left',heig
   return doc.font(bold?'Helvetica-Bold':'Helvetica').fontSize(size).fillColor(color)
     .text(String(value),x,y,{width:span,align,...(height&&{height,ellipsis:true})});
 }
-function header(doc,{store,contacts,title,badge,qr}) {
+function header(doc,{store,contacts,title,badge}) {
   const w=width(doc),right=padding+w;
   doc.roundedRect(padding,42,w,132,13).fill(ink);
   doc.roundedRect(padding+15,57,58,54,11).fill(cream);
   doc.image(goldenLogo,padding+20,65,{fit:[48,38],align:'center',valign:'center'});
   const brand=padding+86;
-  text(doc,store||'Store',brand,60,qr?w-218:w-105,{size:20,color:white,bold:true,height:45});
-  if(contacts)text(doc,contacts,brand,103,qr?w-218:w-105,{size:9,color:'#E5D8F3',height:22});
-  text(doc,title,padding+16,140,qr?w-153:w-152,{size:20,color:white,bold:true,height:26});
-  if(qr) {
-    doc.roundedRect(right-110,51,98,98,8).fill(white);
-    doc.image(qr,right-106,55,{width:90});
-    text(doc,'SCAN AT COUNTER',right-112,153,102,{size:8,color:gold,bold:true,align:'center',height:12});
-    doc.roundedRect(right-258,138,128,23,7).fill(gold);
-    text(doc,badge,right-255,145,122,{size:8,bold:true,align:'center',height:11});
-  } else {
-    doc.roundedRect(right-132,131,117,28,8).fill(gold);
-    text(doc,badge,right-129,140,111,{size:9,bold:true,align:'center',height:11});
-  }
+  text(doc,store||'Store',brand,60,w-105,{size:20,color:white,bold:true,height:45});
+  if(contacts)text(doc,contacts,brand,103,w-105,{size:9,color:'#E5D8F3',height:22});
+  text(doc,title,padding+16,140,w-170,{size:20,color:white,bold:true,height:26});
+  doc.roundedRect(right-147,131,132,28,8).fill(gold);
+  text(doc,badge,right-144,140,126,{size:9,bold:true,align:'center',height:11});
   doc.x=padding;
   doc.y=188;
 }
@@ -173,12 +164,11 @@ function finish(doc,title) {
   doc.end();
 }
 
-export async function renderShoppingSummary(res,request,store,name,qr,zone) {
-  const graphic=qr?await QRCode.toBuffer(request.code,{margin:4,width:360,errorCorrectionLevel:'M'}):null;
+export async function renderShoppingSummary(res,request,store,name,_qr,zone) {
   const document=openReport(res,'shopping-summary-'+request.code);
   const format=value=>typeof value==='number'?amount(value,request.currency):'Unavailable';
   header(document,{store:store?.name,contacts:[store?.address,store?.phone].filter(Boolean).join(' | '),
-    title:'Shopping Summary',badge:'PAYMENT PENDING',qr:graphic});
+    title:'Shopping Summary',badge:'PAYMENT PENDING'});
   details(document,{referenceLabel:'SHOPPING REFERENCE',reference:request.code,created:date(request.createdAt,zone),buyer:name});
   lineTable(document,request.items.map(item=>{
     const qtyUnits=Math.max(1,(item.sellQuantity??item.quantity)/1000);

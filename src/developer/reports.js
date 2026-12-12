@@ -8,6 +8,8 @@ import { whatsappAvailability } from '../services/whatsapp.js';
 import { DeveloperAiDay, DeveloperMetric, DeveloperReport } from './models.js';
 import { cfLimit, cfModel, cfRate, nextQuotaReset, utcDay } from './quota.js';
 import { percentile, telemetryState } from './telemetry.js';
+import { serviceRegistry } from './service-registry.js';
+import { configurationManifest } from './configuration-manifest.js';
 
 const day = 86_400_000;
 const hour = 3_600_000;
@@ -26,16 +28,23 @@ const envGroups = {
   Database: { MONGODB_URI: 'Backend database connection', MONGODB_DNS_SERVERS: 'Optional resolver override' },
   'SIA AI': { AI_PROVIDER: 'Classifier provider', AI_MODEL: 'Classifier model', AI_API_KEY: 'Provider credential', AI_CLOUDFLARE_ACCOUNT_ID: 'Cloudflare account identifier', AI_FREE_ONLY: 'Existing remote classifier setting', AI_DAILY_NEURON_LIMIT: 'Internal daily neuron ceiling' },
   YouTube: { YOUTUBE_API_KEY: 'Data API credential', YOUTUBE_REGION: 'Catalogue region', YOUTUBE_SEARCH_DAILY_QUOTA: 'Project search quota override', YOUTUBE_DATA_DAILY_QUOTA: 'Project metadata quota override' },
+  'Product AI': { PRODUCT_AI_ENABLED:'Enable staff creation lookup',PRODUCT_AI_FREE_ONLY:'Free providers only',PRODUCT_AI_ALLOW_PAID_FALLBACK:'Paid fallback stays disabled',
+    PRODUCT_SERPAPI_KEY:'Google search credential',PRODUCT_GEMINI_API_KEY:'Gemini credential',PRODUCT_GEMINI_MODEL:'Text model',PRODUCT_GEMINI_UNBILLED:'Confirm unbilled Gemini project',
+    PRODUCT_SERPAPI_MONTHLY_LIMIT:'Monthly app ceiling',PRODUCT_SERPAPI_SAFETY_LIMIT:'Safety threshold',PRODUCT_GEMINI_RPM:'Local minute cap',PRODUCT_GEMINI_RPD:'Local daily cap',
+    PRODUCT_AI_REQUEST_TIMEOUT_MS:'Lookup timeout',PRODUCT_AI_CACHE_ENABLED:'Persist lookup results',PRODUCT_AI_CACHE_TTL_HOURS:'Cache lifetime in hours' },
+  Hosting: { SERVER_MONITOR_URL:'Independent Cloudflare monitor endpoint',SERVER_MONITOR_BRIDGE_SECRET:'Private monitoring bridge credential', RENDER_GIT_BRANCH:'Render build branch',RENDER_GIT_COMMIT:'Render build revision',GITHUB_REPOSITORY:'Repository name supplied by CI' },
   WhatsApp: { WHATSAPP_ACCESS_TOKEN: 'Meta API credential', WHATSAPP_PHONE_NUMBER_ID: 'Sender identity', WHATSAPP_APP_SECRET: 'Webhook signing secret', WHATSAPP_VERIFY_TOKEN: 'Webhook verification token', WHATSAPP_GRAPH_VERSION: 'Meta Graph version' },
 };
 const secretNames = /SECRET|URL|URI|KEY|TOKEN|ACCOUNT_ID|NUMBER_ID/;
 export const environment = config => Object.entries(envGroups).flatMap(([group, entries]) => Object.entries(entries).map(([name, purpose]) => ({
-  group, name, purpose, present: config[name] !== undefined && config[name] !== '' && (!Array.isArray(config[name]) || config[name].length > 0),
+  group, name, purpose, present: (config[name] !== undefined || Boolean(process.env[name])) && config[name] !== '' && (!Array.isArray(config[name]) || config[name].length > 0),
   required: ['MONGODB_URI', 'JWT_SECRET', 'DEVELOPER_ENCRYPTION_KEY'].includes(name), secret: secretNames.test(name),
 })));
 export const envExample = config => Object.entries(envGroups).map(([group]) => `# ${group}\n` + environment(config).filter(item => item.group === group).map(item => `# ${item.purpose}\n${item.name}=`).join('\n')).join('\n\n') + '\n';
 
-const read = (kind, days) => DeveloperMetric.find({ kind, hour: { $gte: new Date(Date.now() - days * day) } })
+const read = (kind, days, window) => DeveloperMetric.find({ kind, hour: window
+  ? { $gte:new Date(Math.floor(window.from/hour)*hour),$lt:new Date(window.to) }
+  : { $gte: new Date(Date.now() - days * day) } })
   .sort({ hour: -1 }).limit(12_000).maxTimeMS(2500).lean();
 const count = rows => rows.reduce((sum, row) => sum + row.count, 0);
 function fold(rows, by) {
@@ -56,8 +65,8 @@ const seriesFor = rows => fold(rows, row => row.hour.toISOString().slice(0, 10))
 const limitedRead = async job => { try { return await job(); } catch { return null; } };
 const boundary = (bins, n, p, min = 1, scale = 1) => n >= min ? (percentile(bins, n, p) ?? 0) / scale : null;
 
-async function traffic(days) {
-  const [rows, browsers] = await Promise.all([read('traffic', days), read('browser', days)]);
+async function traffic(days,window) {
+  const [rows, browsers] = await Promise.all([read('traffic', days,window), read('browser', days,window)]);
   const pages = rows.filter(row => row.name === 'page');
   const active = rows.filter(row => row.name === 'active' && +row.hour >= Date.now() - hour);
   const today = utcDay();
@@ -80,11 +89,11 @@ async function traffic(days) {
     table('Top product and category views', ['Type', 'Catalogue item', 'Views'], entities.map(row => { const [type, id] = row.key.split(':'); return [type, labels.get(id) ?? 'Removed item', row.count]; })),
     table('Searches matched to catalogue names', ['Type', 'Catalogue item', 'Searches'], matched.map(row => { const [type, id] = row.key.split(':'); return [type.slice(7), labels.get(id) ?? 'Removed item', row.count]; })),
     table('Peak hours, IST', ['Hour', 'Sampled views'], top(pages, row => peakHour.format(row.hour)).map(row => [row.key, row.count]))],
-  series: seriesFor(pages), notices: ['Measurements come from sampled first-party browser events. Session estimates use rotating anonymous buckets. Raw search queries, IP addresses and user IDs are excluded.'] });
+  series: seriesFor(pages), notices: ['Measurements come from sampled first-party browser events. Session estimates use rotating anonymous buckets. Raw search queries, IP addresses and user IDs are excluded. Custom filters use IST calendar dates and hourly buckets.'] });
 }
 
-async function apiReport(days) {
-  const rows = await read('http', days);
+async function apiReport(days,window) {
+  const rows = await read('http', days,window);
   const publicRows = rows.filter(row => row.lane !== 'developer');
   const totals = fold(publicRows, () => 'total')[0];
   const status = row => row.name.split(' ').at(-1);
@@ -186,6 +195,21 @@ async function databaseSummary() {
 }
 
 let lastPing;
+async function overviewTraffic(config) {
+  if(config.DEVELOPER_TELEMETRY!=='true')return null;
+  const now=new Date();
+  const date=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
+  const today=new Date(Math.floor(Date.parse(date+'T00:00:00+05:30')/hour)*hour);
+  const month=new Date(Math.floor(Date.parse(date.slice(0,7)+'-01T00:00:00+05:30')/hour)*hour);
+  const rows=await limitedRead(()=>DeveloperMetric.aggregate([
+    {$match:{hour:{$gte:month},$or:[{kind:'traffic',name:'page'},{kind:'http',lane:{$nin:['developer','monitor']}}]}},
+    {$group:{_id:'$kind',month:{$sum:'$count'},today:{$sum:{$cond:[{$gte:['$hour',today]},'$count',0]}},
+      sum:{$sum:'$sum'},errors:{$sum:{$cond:[{$and:[{$eq:['$kind','http']},{$regexMatch:{input:'$name',regex:' [45][0-9]{2}$'}}]},'$count',0]}}}},
+  ]).option({maxTimeMS:1100}));
+  if(!rows)return null;
+  return {page:rows.find(row=>row._id==='traffic'),http:rows.find(row=>row._id==='http')};
+}
+
 async function overview(app, config) {
   const client = mongoose.connection.db;
   const start = performance.now();
@@ -194,7 +218,16 @@ async function overview(app, config) {
   const memory = process.memoryUsage();
   const cpu = process.cpuUsage();
   const samples = telemetryState();
+  const traffic=await overviewTraffic(config);
   return report({ cards: [card('Backend', 'Healthy', 'This request reached Express', 'good'), card('Database', online ? 'Healthy' : 'Offline', online ? fixed(performance.now() - start) + ' ms ping' : '', online ? 'good' : 'bad'),
+    card('Storefront page views today',traffic?traffic.page?.today??0:null,'Sampled page views, IST hourly buckets'),
+    card('Storefront page views this month',traffic?traffic.page?.month??0:null,'Browser telemetry; CDN hits unavailable'),
+    card('Backend requests today',traffic?traffic.http?.today??0:null,'Express requests'),
+    card('Backend failed requests this month',traffic?traffic.http?.errors??0:null,'Observed HTTP 4xx and 5xx'),
+    card('Mean backend latency this month',traffic?.http?.month?fixed(traffic.http.sum/traffic.http.month)+' ms':null),
+    card('Product search',config.PRODUCT_SERPAPI_KEY?'Configured':'Not configured'),
+    card('Gemini product AI',config.PRODUCT_GEMINI_API_KEY&&config.PRODUCT_GEMINI_UNBILLED==='true'?'Configured':'Unavailable or unconfirmed'),
+    card('Deployed revision',/^[\da-f]{7,40}$/i.test(process.env.RENDER_GIT_COMMIT||'')?process.env.RENDER_GIT_COMMIT:null,'Render metadata when available'),
     card('Backend uptime', Math.round(process.uptime()) + ' s'), card('RSS memory', mb(memory.rss) + ' MiB'), card('Event loop P95', fixed(loop.percentile(95) / 1e6) + ' ms'),
     card('Process CPU consumed', fixed((cpu.user + cpu.system) / 1e6) + ' s', 'Since process start'), card('Socket.IO', app.get('io') ? 'Attached' : 'Unavailable', 'Server attachment, not client reachability'),
     card('SIA classifier', config.AI_PROVIDER || 'store', 'Catalogue fallback is local'), card('YouTube', config.YOUTUBE_API_KEY ? 'Configured' : 'Not configured'),
@@ -203,8 +236,8 @@ async function overview(app, config) {
   notices: ['Metrics reflect this running instance and available database records. Hosted instance and CDN analytics require their provider dashboards.'] });
 }
 
-async function perf(days) {
-  const rows = await read('performance', days);
+async function perf(days,window) {
+  const rows = await read('performance', days,window);
   const grouped = top(rows, row => `${row.name}:${row.device}`);
   return report({ cards: [card('Raw performance samples', count(rows)), card('Sampling', '10%', 'Random per browsing tab')],
     tables: [table('Frontend performance distributions', ['Metric', 'Device', 'Samples', 'Mean', 'Median band', 'P95 band'], grouped.map(row => {
@@ -221,18 +254,29 @@ async function artifacts(kind) {
 
 const sectionReports = {
   overview: ({ app, config }) => overview(app, config),
-  analytics: ({ days }) => traffic(days),
-  'api-monitor': ({ days }) => apiReport(days),
+  async server({ app,config }) {
+    const system=await overview(app,config);
+    return {...system,notices:[...system.notices,'Manual readiness checks measure this process and its database. Optional scheduled checks use Render’s management API and leave the web service idle. Workspace billing figures come from the operator’s Render Billing snapshot.'],links:[providerLinks.render]};
+  },
+  async quotas({config}) {
+    const {services}=await serviceRegistry(config);
+    return report({tables:[table('Unified API usage',['Service','Provider','Status','Plan','Today','Period calls','Successes','Failures','Metric','Used','Limit','Remaining','Unit','Reset','Source'],
+      services.flatMap(service=>(service.quotas.length?service.quotas:[{}]).map(metric=>[service.serviceName,service.provider,service.status,service.plan,service.today,service.month,service.successful,service.failed,metric.metricName,metric.used,metric.limit,metric.remaining,metric.quotaUnit,metric.resetAt,metric.measurementSource||service.measurementSource])))]});
+  },
+  analytics: ({ days,window }) => traffic(days,window),
+  'api-monitor': ({ days,window }) => apiReport(days,window),
   ai: ({ config, days }) => aiReport(config, days),
   youtube: ({ config, days }) => youtubeReport(config, days),
   async database() {
     const db = await databaseSummary();
     return report({ cards: [card('Connectivity', db.status), card('Database', db.database), card('Ping ms', db.latency), card('Collections', db.stats?.collections),
-      card('Data MiB', mb(db.stats?.dataSize)), card('Storage MiB', mb(db.stats?.storageSize)), card('Index MiB', mb(db.stats?.indexSize))],
+      card('Data MiB', mb(db.stats?.dataSize)), card('Storage MiB', mb(db.stats?.storageSize)), card('Index MiB', mb(db.stats?.indexSize)), card('Documents',db.stats?.objects),
+      card('Products',db.rows.find(row=>row[0]==='products')?.[1]),card('Customer records',db.rows.find(row=>row[0]==='customers')?.[1]),
+      card('Invoice collection records',db.rows.find(row=>row[0]==='sales')?.[1])],
     tables: [table('Collections and registered schemas', ['Collection', 'Estimated documents', 'Indexes', 'Schema fields'], db.rows)],
     notices: ['No documents or credentials are returned. Pool, slow query profiler, uptime, plan limits and snapshot availability require Atlas permissions or verification.'], links: [providerLinks.atlas] });
   },
-  performance: ({ days }) => perf(days),
+  performance: ({ days,window }) => perf(days,window),
   async optimization({ days }) {
     const [rows, builds] = await Promise.all([read('http', days), artifacts('optimization')]);
     const slow = fold(rows.filter(row => row.device === 'api' && row.lane !== 'developer'), row => row.name.slice(0, -4)).filter(row => row.count >= 20)
@@ -268,7 +312,12 @@ const sectionReports = {
     tables: await artifacts('deployments'), notices: ['Production branch, deployment dates, CI status, bandwidth and edge cache metrics are unavailable unless verified through provider dashboards or imported reports.'], links: [providerLinks.render, providerLinks.cf, providerLinks.github] });
   },
   async dependencies() { return report({ tables: await artifacts('dependencies'), notices: ['Generate a package-lock inventory locally. Import CI or npm audit findings as reviewed summaries. The portal does not install or mutate dependencies.'] }); },
-  async source() { return report({ tables: await artifacts('source'), notices: ['Inventory is generated from a fixed project allowlist. Source archives belong in operator-controlled encrypted storage or authorized repository releases.'] }); },
+  async source() {
+    const [manifest,imported]=await Promise.all([configurationManifest(),artifacts('source')]);
+    return report({cards:[card('Deployment layout',manifest.scope)],tables:[table('Allowlisted configuration manifest',['Relative path','Purpose','Available','Bytes','Package version'],
+      manifest.files.map(file=>[file.path,file.purpose,file.available,file.bytes,file.manifest?.version])),...imported],
+      notices:['Only allowlisted relative paths and safe package metadata are returned. Environment values and file contents stay private.']});
+  },
   async media({ config }) {
     const db = mongoose.connection.db;
     const fields = await limitedRead(() => Product.aggregate([{ $group: { _id: null, images: { $sum: { $size: { $ifNull: ['$images', []] } } },

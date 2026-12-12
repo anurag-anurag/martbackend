@@ -3,10 +3,14 @@ import cookieParser from 'cookie-parser';
 import { z } from 'zod';
 import { limit } from '../middlewares/http.js';
 import { developerEnabled, mountDeveloperAuth, noStore } from './auth.js';
-import { mountLoginAccounts } from './login-accounts.js';
 import { DeveloperEvent, DeveloperNote } from './models.js';
 import { envExample, reportFor } from './reports.js';
-import { recordEvent } from './telemetry.js';
+import { recordEvent,writeEvent } from './telemetry.js';
+import { serviceRegistry } from './service-registry.js';
+import { configurationManifest } from './configuration-manifest.js';
+import { databaseReady } from '../config/database.js';
+import { monitorBridge } from './server-monitor.js';
+import { mountLoginAccounts } from './login-accounts.js';
 
 const note = z.object({ title: z.string().trim().min(1).max(100), content: z.string().trim().max(12000) }).strict();
 const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -35,6 +39,42 @@ export function developerRoutes(config) {
   mountDeveloperAuth(router, config);
   mountLoginAccounts(router);
 
+  const monitor=monitorBridge(config);
+  router.get('/server/monitor',async(_req,res)=>{
+    const stored=monitor?await monitor('/state').catch(()=>null):null;
+    if(stored)return res.json(stored.data);
+    const items=await DeveloperEvent.find({source:'server',category:{$in:['manual-check-ok','manual-check-failed']}}).sort({updatedAt:-1}).limit(30).maxTimeMS(1000).lean().catch(()=>[]);
+    const totals=await DeveloperEvent.aggregate([{$match:{source:'server',category:{$in:['manual-check-ok','manual-check-failed']}}},{$group:{_id:null,count:{$sum:'$count'}}}]).option({maxTimeMS:1000}).catch(()=>[]);
+    res.json({connected:false,enabled:null,manual:totals[0]?.count??null,lastAt:items[0]?.updatedAt,
+      history:items.map(item=>({kind:'manual',ok:item.category==='manual-check-ok',at:item.updatedAt,status:item.category==='manual-check-ok'?'Ready':'Unavailable',count:item.count}))});
+  });
+  const monitorAction=(path,schema)=>async(req,res)=>{
+    if(!monitor)return res.status(503).json({message:'Independent Cloudflare monitoring storage is not configured.'});
+    const input=schema.safeParse(req.body);
+    if(!input.success)return bad(res);
+    try {const result=await monitor(path,input.data);res.status(result.status).json(result.data);}
+    catch {res.status(503).json({message:'Independent Cloudflare monitoring storage is unavailable.'});}
+  };
+  const usageValue=z.object({used:z.number().min(0),limit:z.number().positive().max(1_000_000)}).strict();
+  router.post('/server/monitor',limit(60_000,8,'Try again shortly.'),monitorAction('/state',z.object({enabled:z.boolean()}).strict()));
+  router.post('/server/usage',limit(60_000,8,'Try again shortly.'),monitorAction('/usage',z.object({
+    observedAt:z.iso.datetime(),instanceHours:usageValue,bandwidthGB:usageValue,pipelineMinutes:usageValue,
+  }).strict()));
+
+  let registry;
+  router.get('/services', async (_req,res) => {
+    const now=Date.now();
+    if(!registry||registry.expires<=now) registry={expires:now+20_000,value:serviceRegistry(config)};
+    res.json(await registry.value);
+  });
+  router.post('/server/check',limit(60_000,4,'Try a manual health check later.'),async(_req,res)=>{
+    const started=performance.now();
+    const ready=await databaseReady();
+    await writeEvent('server',ready?'manual-check-ok':'manual-check-failed',ready?'info':'warning').catch(()=>{});
+    if(monitor)await monitor('/manual',{ok:ready}).catch(()=>{});
+    res.json({status:ready?'Healthy':'Database unavailable',latencyMs:Math.round(performance.now()-started),checkedAt:new Date()});
+  });
+  router.get('/configuration/manifest',async(_req,res)=>attachment(res,'sgs-configuration.json','application/json',JSON.stringify(await configurationManifest(),null,2)));
   router.get('/environment/example', (_req, res) => attachment(res, 'sgs.env.example', 'text/plain', envExample(config)));
   router.get('/logs', async (req, res) => {
     const page = z.coerce.number().int().min(1).max(100).safeParse(req.query.page ?? 1);
@@ -82,17 +122,33 @@ export function developerRoutes(config) {
   });
 
   const cached = new Map();
+  const day=86_400_000;
+  const dateInput=z.iso.date();
+  const istDate=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'});
+  function timeWindow(query) {
+    const today=istDate.format(new Date());
+    const start=Date.parse(today+'T00:00:00+05:30');
+    if(query.range==='today')return {from:start,to:start+day};
+    if(query.range==='yesterday')return {from:start-day,to:start};
+    if(query.range==='month')return {from:Date.parse(today.slice(0,7)+'-01T00:00:00+05:30'),to:start+day};
+    if(!query.from&&!query.to&&!query.range)return null;
+    if(query.range||!dateInput.safeParse(query.from).success||!dateInput.safeParse(query.to).success)return false;
+    const from=Date.parse(query.from+'T00:00:00+05:30'),to=Date.parse(query.to+'T00:00:00+05:30')+day;
+    return to>from&&to-from<=90*day?{from,to}:false;
+  }
   router.get('/report/:section', async (req, res) => {
     const { section } = req.params;
     const range = z.enum(['1', '7', '30']).safeParse(req.query.days ?? '7');
     const format = z.enum(['json', 'csv']).optional().safeParse(req.query.format);
-    if (!range.success || !format.success) return bad(res);
-    const cacheKey = `${section}/${range.data}`;
+    const window=timeWindow(req.query);
+    if (!range.success || !format.success || window===false) return bad(res);
+    const cacheKey = [section,range.data,window?.from,window?.to].join('/');
     let entry = cached.get(cacheKey);
     if (!entry || entry.expires < Date.now()) {
-      const value = reportFor(section, { days: Number(range.data), config, app: req.app });
+      const value = reportFor(section, { days: Number(range.data), window, config, app: req.app });
       if (!value) return missing(res);
       entry = { expires: Date.now() + 12_000, value: Promise.resolve(value) };
+      if(cached.size>=100)cached.delete(cached.keys().next().value);
       cached.set(cacheKey, entry);
     }
     let data;
