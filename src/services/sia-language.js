@@ -22,7 +22,11 @@ const catalogueTerms = [
   ['primer', /\bprimers?\b|प्राइमर/iu], ['powder', /\bpowders?\b|पाउडर/iu],
   ['toothpaste', /\btooth\s*pastes?\b|टूथपेस्ट/iu], ['biscuit', /\bbiscuits?\b|बिस्कुट/iu],
   ['chocolate', /\bchocolates?\b|चॉकलेट/iu], ['oil', /\bmustard oil\b|\bcooking oil\b|सरसों/iu],
-  ['gift', /\bgifts?\b|उपहार/iu], ['jewellery', /\bjewel(?:l)?ery\b|गहने|आभूषण/iu],
+  ['gift', /\bgifts?\b|\bpresents?\b|उपहार|गिफ्ट/iu], ['jewellery', /\bjewel(?:l)?ery\b|गहने|आभूषण/iu],
+  ['toy', /\btoys?\b|\bdolls?\b|\bpuzzles?\b|\bsoft toys?\b|खिलौने|खिलौना/iu],
+  ['stationery', /\bstationery\b|\bpens?\b|\bpencils?\b|\bnotebooks?\b|स्टेशनरी|पेन|पेंसिल|कॉपी/iu],
+  ['diaper', /\bdiapers?\b|\bbaby wipes?\b|डायपर/iu], ['bottle', /\bbottles?\b|बोतल/iu],
+  ['bangle', /\bbangles?\b|\bchoodi(?:yan)?\b|चूड़ी|चूड़ियाँ/iu], ['comb', /\bcombs?\b|कंघी/iu],
 ];
 const hues = [['red', /\bred\b|लाल/u], ['pink', /\bpink\b|गुलाबी/u], ['mauve', /\bmauve\b|मॉव/u], ['nude', /\bnude\b|न्यूड/u], ['coral', /\bcoral\b|कोरल/u], ['brown', /\bbrown\b|भूरा/u], ['berry', /\bberry\b|बेरी/u], ['purple', /\bpurple\b|बैंगनी/u], ['black', /\bblack\b|काला/u], ['gold', /\bgold(?:en)?\b|सुनहरा/u], ['peach', /\bpeach\b|पीच/u], ['beige', /\bbeige\b|बेज/u]];
 const families = {
@@ -43,6 +47,14 @@ const shortcuts = [
 ];
 const roman = /\b(?:dikhao|dikha|batao|btao|chahiye|kitn[aei]|wala|wali|karo|kholo|sasta|andar|rupaye|bhejo|kya|kaise|mujhe|lagao|nahi|nhi|hai|hain|tak|khol|rakho|chalao|roko|acch?a|acch?i|kaisa|kaisi|kaun|kauns[aei]|kons[aei]|liye|baare|bare|samjhao|fayda|fayde|farak|lagate|lagana|mein|hum|tum|aap|yaar|bhai|theek|thik|haan|krna|karna|hota|hoti|milega|milegi|sakte|sakti|pooch|puch)\b/iu;
 export const norm = value => normalizeSearch(String(value ?? '')).replace(/[०-९]/g, digit => String('०१२३४५६७८९'.indexOf(digit)));
+export function stemWord(word) {
+  const token = norm(word);
+  if (token.length <= 3) return token;
+  if (token.endsWith('ies') && token.length > 4) return token.slice(0, -3) + 'y';
+  if (/(?:ches|shes|xes|zes|ses)$/.test(token) && token.length > 4) return token.slice(0, -2);
+  if (token.endsWith('s') && !token.endsWith('ss')) return token.slice(0, -1);
+  return token;
+}
 export const privateText = value => /(?:\d[\s+().-]*){9,}|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:otp|password|api[ -]?key|access token|pin code)\b|ओटीपी|पासवर्ड/iu.test(value);
 export function preferredLanguage(choice, message, fallback) {
   if (choice !== 'auto') return choice;

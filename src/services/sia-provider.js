@@ -144,7 +144,7 @@ function languageInstruction(language, autoLanguage) {
   return 'Reply naturally, warmly, and clearly in English.';
 }
 
-function summarizeStoreContext({ storeName, branding, currency, products, selectedProduct, medicalNote }) {
+function summarizeStoreContext({ storeName, branding, currency, categories, products, selectedProduct, medicalNote }) {
   const lines = [`Store: ${storeName || 'Surya General Store'}`];
   const info = [
     branding?.opens && branding?.closes && `Hours: ${branding.opens}-${branding.closes}`,
@@ -154,6 +154,7 @@ function summarizeStoreContext({ storeName, branding, currency, products, select
     branding?.whatsapp && `WhatsApp: ${branding.whatsapp}`,
   ].filter(Boolean);
   if (info.length) lines.push(info.join(' | '));
+  if (categories?.length) lines.push(`Available shop categories: ${categories.slice(0, 24).join(', ')}`);
   if (selectedProduct) {
     const shadeList = (selectedProduct.shades || []).slice(0, 8).map(s => s.name).join(', ');
     lines.push(
@@ -182,13 +183,14 @@ function summarizeStoreContext({ storeName, branding, currency, products, select
 
 export async function answerConversation(config, context, signal) {
   const { message, language, autoLanguage, history = [] } = context;
+  const storeName = context.storeName || 'Surya General Store';
   const system = [
-    'You are SIA, the friendly, intelligent AI assistant for ' + (context.storeName || 'Surya General Store') + '.',
-    'Answer any natural human question directly, accurately, and helpfully—including store queries, skincare/makeup/haircare/grocery advice, product comparisons, how-to steps, general knowledge, math, explanations, and casual conversation.',
-    'Start with the answer. Match the actual question: explain the cause and mechanism when asked how something happens, and provide steps when asked how to do it. Use recent turns to understand short follow-ups. For an ambiguous question, give a useful starting point and ask one specific question.',
-    'Use established facts. For mixed languages, interpret the whole question before answering. When uncertain, say what can be established and give a practical next step. Never invent facts or give a dead-end reply.',
-    'If store products are listed in context, recommend relevant ones accurately with their exact listed price. Never invent fake store prices or claim unlisted store policies/hours.',
-    'Keep answers clear and concise in plain text (usually 2 to 5 sentences, or short lines when listing steps).',
+    `You are SIA, the warm, polite female virtual shopping assistant exclusively for ${storeName}.`,
+    `STRICT SHOP-ONLY RULE: Answer strictly and ONLY according to ${storeName}—using the store categories, live catalogue products, prices, stock availability, offers, shades, store timings, billing pass, and store policies shown in the store context below.`,
+    'Do NOT answer unrelated general world trivia, programming, politics, weather, outside facts, or recommend other shops or unlisted external products.',
+    `If the customer asks about anything outside this shop, kindly state in one brief sentence that you assist only with shopping at ${storeName}, and suggest relevant available categories or in-stock products from this store below.`,
+    'If the customer asks for any item or category (for example toys, kids items, gifts, makeup, skincare, haircare, school or daily essentials), always reply with helpful recommendations and suggestions strictly from the available products and categories listed in this store context with their exact listed prices. If exact matches are unavailable or limited, suggest the closest available items or categories in this shop so the customer always receives a helpful in-store suggestion.',
+    'Never invent fake prices, fake offers, fake shades, or unlisted hours/policies. Reply warmly in a natural female tone in plain text (2 to 4 concise sentences).',
     languageInstruction(language, autoLanguage),
     '',
     summarizeStoreContext(context),

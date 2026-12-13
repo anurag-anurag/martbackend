@@ -4,7 +4,7 @@ import { publicCategories } from './categories.js';
 import { publicStoreSettings } from './settings.js';
 import { answerConversation, classify } from './sia-provider.js';
 import { productVideoReply, videoIntent } from './sia-video.js';
-import { norm, parseRequest, preferredLanguage, privateText, shadeMatches, unitAliases } from './sia-language.js';
+import { norm, parseRequest, preferredLanguage, privateText, shadeMatches, stemWord, unitAliases } from './sia-language.js';
 import { actionText, money, productText, translation, words } from './sia-messages.js';
 
 const cardLimit = 5;
@@ -117,33 +117,6 @@ function destinationAllowed(target, policy, user) {
   if (target === 'viewer') return policy.viewer3D;
   return true;
 }
-function safeArithmetic(input) {
-  const cleaned = input.replace(/[,?]/g, '').match(/(?:^|\s)(-?\d+(?:\.\d+)?(?:\s*[+\-*/×÷]\s*-?\d+(?:\.\d+)?)+)(?=\s|$|=)/u)?.[1];
-  if (!cleaned) return null;
-  const expression = cleaned.replace(/×/g, '*').replace(/÷/g, '/');
-  const first = expression.match(/^-?\d+(?:\.\d+)?/)[0];
-  const terms = [...expression.slice(first.length).matchAll(/([+\-*/])\s*(-?\d+(?:\.\d+)?)/g)];
-  if (terms.length > 4) return null;
-  const values = [Number(first)];
-  const ops = [];
-  for (const [, op, operand] of terms) {
-    const num = Number(operand);
-    if (!Number.isFinite(num)) return null;
-    if (op === '*' || op === '/') {
-      const prev = values.pop();
-      if (op === '/' && num === 0) return null;
-      values.push(op === '*' ? prev * num : prev / num);
-    } else {
-      ops.push(op);
-      values.push(num);
-    }
-  }
-  let result = values[0];
-  for (let i = 0; i < ops.length; i++) {
-    result = ops[i] === '+' ? result + values[i + 1] : result - values[i + 1];
-  }
-  return Number.isFinite(result) ? Math.round(result * 10000) / 10000 : null;
-}
 
 function smartLocalFallback({ parsed, medicalFlag }, locale) {
   if (medicalFlag) return words('medical', locale);
@@ -199,8 +172,123 @@ async function quoteCart(cart, settings, zone, canAdd) {
       baseOnly: !line.variant, baseUnit: !line.sellUnit }, settings, canAdd);
   }));
 }
+const stopTokens = new Set(['and', 'the', 'for', 'with', 'items', 'item', 'care', 'products', 'product', 'store', 'shop']);
+const topicAliases = [
+  { query: /\b(?:toys?|dolls?|puzzles?|games?|kids?|child(?:ren)?)\b|खिलौने|खिलौना|बच्चों/iu, terms: ['toy', 'kid', 'gift', 'baby', 'game', 'school', 'stationery'] },
+  { query: /\b(?:gifts?|presents?|birthday)\b|उपहार|गिफ्ट/iu, terms: ['gift', 'toy', 'perfume', 'chocolate', 'jewellery', 'makeup'] },
+  { query: /\b(?:skin|cream|face|sunscreen|moisturi[sz]er)\b|त्वचा|क्रीम/iu, terms: ['skin', 'face', 'beauty', 'care'] },
+  { query: /\b(?:hair|shampoo|conditioner|oil)\b|बाल|तेल/iu, terms: ['hair', 'oil', 'shampoo'] },
+  { query: /\b(?:school|study|pen|pencil|notebook|stationery)\b|स्कूल|पढ़ाई/iu, terms: ['stationery', 'school', 'book', 'pen', 'bag'] },
+];
+function tokensOf(text) {
+  return norm(text).split(/\s+/).filter(token => token.length >= 3 && !stopTokens.has(token));
+}
 function matchCategory(categories, text) {
-  return categories.find(category => [category.name, category.nameHi].filter(Boolean).some(name => containsTerm(text, name)));
+  if (!text) return null;
+  const direct = categories.find(category => [category.name, category.nameHi].filter(Boolean).some(name => containsTerm(text, name)));
+  if (direct) return direct;
+  const inputTokens = tokensOf(text);
+  if (!inputTokens.length) return null;
+  const stemmedInput = new Set(inputTokens.map(stemWord));
+  let best = null;
+  let bestScore = 0;
+  for (const category of categories) {
+    const names = [category.name, category.nameHi].filter(Boolean);
+    for (const name of names) {
+      const matches = tokensOf(name).filter(token => inputTokens.includes(token) || stemmedInput.has(stemWord(token))).length;
+      if (matches > bestScore) {
+        bestScore = matches;
+        best = category;
+      }
+    }
+  }
+  return best;
+}
+function relatedCategories(categories, text) {
+  if (!text) return [];
+  const topic = topicAliases.find(entry => entry.query.test(text));
+  if (!topic) return [];
+  return categories.filter(category => {
+    const wordsList = tokensOf(`${category.name || ''} ${category.nameHi || ''}`).map(stemWord);
+    return topic.terms.some(term => wordsList.some(word => word.includes(term) || term.includes(word)));
+  });
+}
+function shopCardFacts(rows, parsed, settings, canAdd, limit = cardLimit) {
+  const unique = new Set();
+  const cards = [];
+  for (const row of rows) {
+    if (cards.length >= limit) break;
+    const id = String(row._id);
+    if (unique.has(id)) continue;
+    unique.add(id);
+    const fact = productFact(row, { ...parsed, details: true, stockOnly: true }, settings, canAdd) ||
+      productFact(row, { ...parsed, details: true, stockOnly: false }, settings, canAdd);
+    if (fact) cards.push(fact);
+  }
+  return cards;
+}
+async function discoverStoreFallback({ parsed, categoryRows, settings, zone, canAdd, signal }) {
+  const categories = categoryRows || await publicCategories();
+  const categoryNames = categories.filter(row => !row.parent).map(row => publicLabel(row.name, 60)).filter(Boolean).slice(0, 12);
+  const queryText = parsed.clean || parsed.term || parsed.plain;
+  const matchedCategory = matchCategory(categories, queryText) || relatedCategories(categories, parsed.plain)[0] || null;
+  const collected = [];
+  const seen = new Set();
+  const pushRows = rows => {
+    for (const row of rows || []) {
+      const id = String(row._id);
+      if (!seen.has(id)) { seen.add(id); collected.push(row); }
+    }
+  };
+  if (matchedCategory && !signal?.aborted) {
+    const filter = { category: String(matchedCategory.parent || matchedCategory._id), ...(matchedCategory.parent ? { subcategory: String(matchedCategory._id) } : {}) };
+    pushRows(await readCatalogue({ ...filter, availability: 'in', limit: 12 }, settings, zone, signal, false));
+  }
+  const stemCandidates = [...new Set([parsed.term, ...tokensOf(parsed.clean)].map(stemWord).filter(Boolean))].slice(0, 3);
+  for (const token of stemCandidates) {
+    if (collected.length >= cardLimit || signal?.aborted) break;
+    pushRows(await readCatalogue({ q: token, availability: 'in', limit: 12 }, settings, zone, signal, false));
+  }
+  const exactCount = collected.length;
+  if (collected.length < 4 && !signal?.aborted) {
+    const featured = await readCatalogue({ availability: 'in', limit: 24, sort: 'featured' }, settings, zone, signal, false);
+    const groups = new Set(collected.map(row => String(row.category)));
+    for (const row of featured) {
+      if (collected.length >= cardLimit) break;
+      if (!groups.has(String(row.category))) { groups.add(String(row.category)); pushRows([row]); }
+    }
+    pushRows(featured);
+  }
+  const cards = shopCardFacts(collected, parsed, settings, canAdd, cardLimit);
+  return { matchedCategory, categoryNames, cards, relatedMatch: exactCount > 0 || !!matchedCategory };
+}
+function shopFallbackReply({ parsed, medicalFlag, discovery, currency }, locale) {
+  if (medicalFlag) return words('medical', locale);
+  if (parsed.finish || parsed.undertone) return words('unknownFinish', locale);
+  const { matchedCategory, categoryNames, cards, relatedMatch } = discovery || {};
+  const cats = (categoryNames || []).slice(0, 6).join(', ');
+  const list = (cards || []).map(card => productText(card, locale, currency)).join('\n');
+  if (matchedCategory && cards?.length) {
+    const label = locale === 'hi' && matchedCategory.nameHi ? matchedCategory.nameHi : matchedCategory.name;
+    return translation(locale,
+      `Here are available picks from Surya General Store in ${label}:\n${list}`,
+      `सूर्या जनरल स्टोर में ${label} से ये उपलब्ध विकल्प मौजूद हैं:\n${list}`,
+      `Surya General Store mein ${label} se yeh available options hain:\n${list}`);
+  }
+  if (relatedMatch && cards?.length) {
+    return translation(locale,
+      `Here are matching suggestions available at Surya General Store:\n${list}`,
+      `सूर्या जनरल स्टोर में आपकी ज़रूरत से जुड़े ये उपलब्ध विकल्प हैं:\n${list}`,
+      `Surya General Store mein aapke sawaal se jude yeh available options hain:\n${list}`);
+  }
+  if (cards?.length) {
+    const catNote = cats ? translation(locale, ` Available categories: ${cats}.`, ` उपलब्ध श्रेणियाँ: ${cats}।`, ` Available categories: ${cats}.`) : '';
+    return translation(locale,
+      `I help strictly with Surya General Store products, prices, offers, and bills.${catNote} Here are popular in-stock items you can check:\n${list}`,
+      `मैं केवल सूर्या जनरल स्टोर के उत्पादों, कीमतों, ऑफ़र और बिल में मदद करती हूँ।${catNote} स्टोर में अभी ये लोकप्रिय उत्पाद उपलब्ध हैं:\n${list}`,
+      `Main sirf Surya General Store ke products, prices, offers aur bills mein madad karti hoon.${catNote} Abhi hamari dukaan mein yeh popular items available hain:\n${list}`);
+  }
+  return smartLocalFallback({ parsed, medicalFlag }, locale);
 }
 
 export async function suggestSia({ query = '', product, exclude = [] }, { zone, user, signal }) {
@@ -214,7 +302,7 @@ export async function suggestSia({ query = '', product, exclude = [] }, { zone, 
     (generalOffers(parsed) && !(settings.experience.prices && settings.experience.offers))) return { items: [] };
   const source = product ? await readOne(product, settings, zone) : null;
   const categories = await publicCategories();
-  const category = matchCategory(categories, parsed.clean);
+  const category = matchCategory(categories, parsed.clean || query) || relatedCategories(categories, parsed.plain)[0];
   const group = category ? {
     category: String(category.parent || category._id), ...(category.parent ? { subcategory: String(category._id) } : {}),
   } : {};
@@ -245,8 +333,14 @@ export async function suggestSia({ query = '', product, exclude = [] }, { zone, 
     const rows = await readCatalogue(data, settings, zone, signal, false);
     collect(rows, !query);
     if (!query && items.length < 4) collect(rows);
-    if (query && !items.length && parsed.term && parsed.term !== q) {
-      collect(await readCatalogue({ ...data, q: parsed.term }, settings, zone, signal, false));
+    if (query && items.length < 4 && !signal?.aborted) {
+      for (const token of [parsed.term, stemWord(q)].filter(t => t && t !== q)) {
+        if (items.length >= 4) break;
+        collect(await readCatalogue({ ...data, q: token }, settings, zone, signal, false));
+      }
+    }
+    if (query && items.length < 4 && category && data.q && !signal?.aborted) {
+      collect(await readCatalogue({ ...data, q: '' }, settings, zone, signal, false));
     }
   }
   if (source && items.length < 4 && !signal?.aborted) {
@@ -279,11 +373,6 @@ export async function answerSia(input, { config, zone, user, signal }) {
   if (thanks.test(parsed.plain)) return respond(locale => translation(locale,
     'You’re welcome! Ask me anytime.', 'आपका स्वागत है! जब चाहें मुझसे पूछें।', 'Aapka swagat hai! Jab chahein, mujhse poochhiye.'), { memory });
   const medicalFlag = /\b(?:cure|treat|medication|diagnos[ei]|side effects|pregnan[ct])\b|इलाज|बीमारी|गर्भवती/u.test(parsed.plain);
-  const expression = parsed.plain.replace(/^(?:what is|calculate|solve)\s+/u, '').replace(/(?:\s+kitna(?: hai)?|[?= ])+$/u, '');
-  const math = /^-?\d[\d,.\s+*/×÷-]+$/u.test(expression) ? safeArithmetic(expression) : null;
-  if (math !== null) {
-    return respond(locale => translation(locale, `That equals ${math}.`, `इसका उत्तर ${math} है।`, `Iska jawab ${math} hai.`), { memory });
-  }
 
   const settings = await publicStoreSettings();
   const policy = settings.experience;
@@ -292,22 +381,55 @@ export async function answerSia(input, { config, zone, user, signal }) {
   const browse = policy.guestBrowsing || shopper;
   const canAdd = canShop(policy) && (shopper || policy.guestShopping);
   replyMemory = memory;
-  const converse = async ({ products = [], selectedProduct, store = false, ...extra } = {}) => {
+  const converse = async ({ products = [], selectedProduct, categories = [], store = false, ...extra } = {}) => {
     if (signal?.aborted) return null;
     const reply = await answerConversation(config, {
       message, language, autoLanguage: input.language === 'auto',
       storeName: settings.name, branding: store ? settings.branding : undefined, currency,
-      products, selectedProduct, history: input.history, medicalNote: medicalFlag,
+      categories, products, selectedProduct, history: input.history, medicalNote: medicalFlag,
     }, signal);
     return reply && { mode: 'assisted', language, currency, memory: replyMemory, parts: reply.parts, mood: 'success', ...extra };
   };
   const fallback = () => respond(locale => smartLocalFallback({ parsed, medicalFlag }, locale), {
     ...(medicalFlag || parsed.finish || parsed.undertone ? {} : { retryable: true }),
   });
+  const replyWithStoreContext = async existingCategories => {
+    const discovery = await discoverStoreFallback({ parsed, categoryRows: existingCategories, settings, zone, canAdd, signal });
+    const suggestionActions = discovery.matchedCategory
+      ? [{ kind: 'navigate', target: 'search', category: String(discovery.matchedCategory.parent || discovery.matchedCategory._id),
+        ...(discovery.matchedCategory.parent ? { subcategory: String(discovery.matchedCategory._id) } : {}) }]
+      : [];
+    const extraCards = discovery.cards.length ? { cards: discovery.cards } : {};
+    const extraActions = suggestionActions.length ? { actions: suggestionActions } : {};
+    const ai = await converse({
+      products: discovery.cards,
+      categories: discovery.categoryNames,
+      store: true,
+      ...extraCards,
+      ...extraActions,
+    });
+    if (ai) return ai;
+    return respond(
+      locale => shopFallbackReply({ parsed, medicalFlag, discovery, currency }, locale),
+      { ...extraCards, ...extraActions, mood: discovery.cards.length ? 'success' : 'notice' },
+    );
+  };
   const advice = adviceQuestion.test(parsed.plain);
   const mentionsStore = storeReference.test(parsed.plain);
   const wantsNavigation = parsed.navigation && navigationCommand.test(parsed.plain);
   const storeInfo = infoPattern.test(parsed.plain) && (mentionsStore || shortStoreInfo.test(parsed.plain));
+  const nonShopRequest = /^(?:what is\s+)?[\d\s+\-*/×÷=().?]+(?:\s*(?:kitn[aei](?:\s+hot[ae])?(?:\s+hai)?|equals?))?[?. ]*$/iu.test(parsed.plain) ||
+    (/\b(?:poem|poetry|shayari|story|joke|riddle|essay|code|script|program|python|java|javascript|c\+\+|html|css|sql|algorithm|capital of|president|prime minister|weather|temperature|cricket|football|movie|song|lyrics|homework)\b|कविता|चुटकुला|शायरी|मौसम|राजधानी/iu.test(parsed.plain) &&
+      !parsed.term && !mentionsStore);
+  if (nonShopRequest) {
+    const discovery = browse
+      ? await discoverStoreFallback({ parsed: { ...parsed, clean: '', term: '', plain: '' }, settings, zone, canAdd, signal })
+      : { categoryNames: [], cards: [] };
+    return respond(
+      locale => shopFallbackReply({ parsed: { ...parsed, clean: '', term: '' }, medicalFlag: false, discovery, currency }, locale),
+      { ...(discovery.cards.length ? { cards: discovery.cards } : {}), mood: discovery.cards.length ? 'success' : 'notice' },
+    );
+  }
   const shopping = mentionsStore || storeInfo || parsed.confirmAdd || parsed.stockOnly || parsed.kit || parsed.offer ||
     parsed.term || input.product || (context.selected?.id && parsed.followup) || wantsNavigation;
   const requestedVideo = videoIntent(message);
@@ -370,7 +492,7 @@ export async function answerSia(input, { config, zone, user, signal }) {
   }
   if (advice && !shopping && !selectionQuery(parsed) && !shadeRequest.test(parsed.plain) &&
       !(memory.results?.length && (parsed.followup || budgetQuery(parsed) || relativeSearch.test(parsed.plain))) &&
-      !parsed.compare) return await converse() || fallback();
+      !parsed.compare) return await replyWithStoreContext();
   if (!policy.prices && budgetQuery(parsed)) return respond('hidden');
   if (generalOffers(parsed) && !(policy.prices && policy.offers)) return respond('stopped');
 
@@ -388,7 +510,8 @@ export async function answerSia(input, { config, zone, user, signal }) {
     ...(inherit && parsed.max === undefined && !activeId && memory.max ? { max: memory.max } : {}),
   };
   const categoryRows = await publicCategories();
-  const category = matchCategory(categoryRows, parsed.clean)
+  const categoryNames = categoryRows.filter(row => !row.parent).map(row => publicLabel(row.name, 60)).filter(Boolean).slice(0, 12);
+  const category = matchCategory(categoryRows, parsed.clean || parsed.plain)
     || categoryRows.find(row => String(row._id) === (inherit ? memory.category || context.category : ''));
   const categoryFilter = category ? { category: String(category.parent || category._id), ...(category.parent ? { subcategory: String(category._id) } : {}) } : {};
   const exactQuery = norm(parsed.clean.replace(/\b(?:open|go to|kholo|khol|add|bag|cart|daal|dalo|daalo|show me|view|3d|in|the|to|it|aur|is brand|section)\b/gu, ' ')
@@ -426,6 +549,10 @@ export async function answerSia(input, { config, zone, user, signal }) {
     if (!rows.length && parsed.term && parsed.term !== q && !parsed.navigation && !parsed.confirmAdd) {
       q = parsed.term;
       rows = await readCatalogue({ ...data, q }, settings, zone, signal, selectionQuery(productOptions) || budgetQuery(productOptions));
+    }
+    if (!rows.length && category && data.q && !parsed.navigation && !parsed.confirmAdd) {
+      q = '';
+      rows = await readCatalogue({ ...data, q: '' }, settings, zone, signal, selectionQuery(productOptions) || budgetQuery(productOptions));
     }
   }
   if (signal?.aborted) return respond('help');
@@ -470,7 +597,7 @@ export async function answerSia(input, { config, zone, user, signal }) {
     if (parsed.kit) return respond(locale => words('budgetKit', locale) + ' ' + translation(locale, 'Total ', 'कुल ', 'Total ') + money(kitTotal, currency, locale) +
       '.\n' + cards.map(card => productText(card, locale, currency)).join('\n'), { cards, actions, kitTotal, mood: 'success' });
     if (advice && !parsed.confirmAdd && (!parsed.compare || /\b(?:difference|better|which)\b|फर्क|अंतर|बेहतर/iu.test(parsed.plain))) {
-      const reply = await converse({ products: cards, selectedProduct: (activeId || input.product) ? first : undefined, store: true, cards, actions });
+      const reply = await converse({ products: cards, selectedProduct: (activeId || input.product) ? first : undefined, categories: categoryNames, store: true, cards, actions });
       if (reply) return reply;
     }
     return respond(locale => (single ? '' : words(parsed.navigation || parsed.confirmAdd ? 'choose' : parsed.compare ? 'compare' : 'options', locale) + '\n') +
@@ -491,6 +618,5 @@ export async function answerSia(input, { config, zone, user, signal }) {
     if (choices.length) return respond('choose', { cards: choices });
   }
 
-  const hasStoreContext = !!(shopping || category || selectionQuery(parsed) || shadeRequest.test(parsed.plain));
-  return await converse({ store: hasStoreContext }) || fallback();
+  return await replyWithStoreContext(categoryRows);
 }
