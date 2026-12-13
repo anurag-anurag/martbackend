@@ -62,12 +62,33 @@ export const product = z.object({
   pricingMode:z.literal('selling').optional(),offerTitle:string(80).optional(),offerStart:z.iso.date().or(z.literal('')).optional(),offerEnd:z.iso.date().or(z.literal('')).optional(),inOffer:z.boolean().optional(),
   price: money, mrp: money.optional(), discount: rate.optional(), tax: rate.optional(),
   threshold: z.number().int().min(0).max(1_000_000).optional(), supplier: id.nullable().optional(),
+  variantsEnabled: z.boolean().optional(),
+  variantType: string(40).optional(),
+  sameVariantPrice: z.boolean().optional(),
+  variantSpecificUnits: z.boolean().optional(),
+  variantAttributes: z.array(z.object({
+    name: required(40),
+    displayType: z.enum(['image', 'color', 'size', 'text', 'dropdown']).default('text'),
+  }).strict()).max(4).optional(),
+  variantSelectionRequired: z.boolean().nullable().optional(),
   variants: z.array(z.object({
-    key: required(36).regex(/^[a-zA-Z0-9_-]+$/).refine(key => key !== 'base','The variant key base is reserved.'),
-    name: required(), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).or(z.literal('')).optional(),
+    key: required(40).regex(/^[a-zA-Z0-9_-]+$/).refine(key => key !== 'base','The variant key base is reserved.'),
+    sku: string(60).transform(value => value ? value.toUpperCase() : '').optional(),
+    name: required(120),
+    variantType: string(40).optional(),
+    images: z.array(image).max(10).optional(),
+    color: z.string().regex(/^#[0-9a-fA-F]{6}$/).or(z.literal('')).optional(),
+    size: string(40).optional(),
     shadeNumber: string(28).optional(), finish: string(40).optional(),
-    barcode: string(60).optional(), price: money.optional(), mrp: money.optional(),
-  }).strict()).max(30).optional(),
+    barcode: string(60).optional(), unit: string(40).optional(),
+    price: money.optional(), mrp: money.optional(),
+    sortOrder: z.number().int().min(0).max(1000).optional(),
+    attributes: z.array(z.object({ name: required(40), value: required(60) }).strict()).max(4).optional(),
+    allowedUnitKeys: z.array(required(36)).max(20).optional(),
+    isDefault: z.boolean().optional(),
+    active: z.boolean().optional(),
+    archived: z.boolean().optional(),
+  }).strict()).max(50).optional(),
   multiUnitEnabled: z.boolean().optional(),
   autoPackPricing: z.boolean().optional(),
   quantityOffersEnabled: z.boolean().optional(),
@@ -87,8 +108,11 @@ export const product = z.object({
   const units = value.sellingUnits || [];
   const rules = value.quantityRules || [];
   const barcodes = [value.barcode, ...variants.map(v => v.barcode), ...units.map(u => u.barcode)].filter(Boolean);
+  const variantSkus = variants.map(v => v.sku).filter(Boolean);
   if (new Set(variants.map(v => v.key)).size !== variants.length) ctx.addIssue({ code: 'custom', path: ['variants'], message: 'Variant keys must be unique.' });
-  if (variants.some(v => v.mrp !== undefined && v.mrp > 0 && v.price !== undefined && v.mrp < v.price)) ctx.addIssue({ code: 'custom', path: ['variants'], message: 'Size MRP cannot be below its selling price.' });
+  if (new Set(variantSkus).size !== variantSkus.length) ctx.addIssue({ code: 'custom', path: ['variants'], message: 'Variant SKUs must be unique.' });
+  if (value.sku && variantSkus.includes(value.sku)) ctx.addIssue({ code: 'custom', path: ['variants'], message: 'Variant SKU cannot match the parent SKU.' });
+  if (variants.some(v => v.mrp !== undefined && v.mrp > 0 && (v.price ?? value.price) !== undefined && v.mrp < (v.price ?? value.price))) ctx.addIssue({ code: 'custom', path: ['variants'], message: 'Variant MRP cannot be below its selling price.' });
   if (new Set(units.map(u => u.key)).size !== units.length) ctx.addIssue({ code: 'custom', path: ['sellingUnits'], message: 'Selling unit keys must be unique.' });
   if (new Set(rules.map(r => r.key)).size !== rules.length) ctx.addIssue({ code: 'custom', path: ['quantityRules'], message: 'Quantity rule keys must be unique.' });
   if (new Set(barcodes).size !== barcodes.length) ctx.addIssue({ code: 'custom', path: ['variants'], message: 'Barcodes must be unique.' });
@@ -98,8 +122,23 @@ export const product = z.object({
       ctx.addIssue({ code: 'custom', path: ['quantityRules'], message: 'Quantity rule references an unknown selling unit.' });
     }
   }
+  const attrList = value.variantAttributes || [];
+  if (new Set(attrList.map(a => a.name.toLowerCase())).size !== attrList.length) {
+    ctx.addIssue({ code: 'custom', path: ['variantAttributes'], message: 'Variant attribute names must be unique.' });
+  }
+  const activeComboSigs = variants
+    .filter(v => !v.archived && v.active !== false && v.attributes?.length)
+    .map(v => v.attributes.map(a => `${a.name.toLowerCase()}=${a.value.toLowerCase()}`).sort().join('|'));
+  if (new Set(activeComboSigs).size !== activeComboSigs.length) {
+    ctx.addIssue({ code: 'custom', path: ['variants'], message: 'Duplicate attribute combination found among active variants.' });
+  }
+  for (const v of variants) {
+    if (v.allowedUnitKeys?.some(uk => !unitKeys.has(uk))) {
+      ctx.addIssue({ code: 'custom', path: ['variants'], message: 'Variant references an unknown selling unit.' });
+    }
+  }
 });
-const item = z.object({ product: id, variant: string(36).default(''), sellUnit: string(36).default(''), quantity });
+const item = z.object({ product: id, variant: string(40).default(''), sellUnit: string(36).default(''), quantity });
 export const shopping = z.object({contact:z.object({name:string(120).optional(),mobile:string(40).optional()}).strict().optional(), items: z.array(item.strict()).min(1).max(80) }).strict();
 export const shoppingItems = z.object({ items: z.array(item.strict()).min(1).max(80) }).strict();
 export const tender = z.object({ method: z.enum(PAYMENT_METHODS), amount: money.positive(), reference: string(150).optional() }).strict();
@@ -122,7 +161,7 @@ export const stock = item.extend({
 }).strict();
 export const openPack = z.object({
   product: id,
-  variant: string(36).default(''),
+  variant: string(40).default(''),
   unitKey: required(36),
   count: z.number().int().min(1).max(100_000),
   batchId: id.optional(),

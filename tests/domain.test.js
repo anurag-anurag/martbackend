@@ -1,12 +1,13 @@
 import {indianMobile,maskedMobile} from '../Shared/shopping.mjs';
-import {priceLine, packMetrics, offerHint} from '../Shared/pricing.mjs';
+import {priceLine, packMetrics, offerHint, VARIANT_TYPES, variantTypeSlug, variantTypeLabel, variantSkuPrefix, activeProductVariants, effectiveStockVariant, hasMultiAttributes, isPhotoVariantProduct, productActiveSellingUnits, requiresVariantSelection} from '../Shared/pricing.mjs';
 import {feedbackOf,isQuiet} from '../Shared/feedback.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { getConfig } from '../src/config.js';
 import { internationalMobile,whatsappChatLink } from '../Shared/whatsapp.mjs';
 import { dateKey,escapeRegex,invoiceCode,lineCost,lineTotals,localDayStart,prorate,share,summary,windowOf } from '../src/domain.js';
-import { formatSku, parseSgsSequence } from '../src/services/sku.js';
+import { formatSku, parseSgsSequence, assignVariantSkus } from '../src/services/sku.js';
+import { product as productSchema } from '../src/validators/retail.js';
 import { splitSpeechChunks } from '../src/services/speech.js';
 import { answerConversation } from '../src/services/sia-provider.js';
 import { ProductAiUsage } from '../src/services/product-ai-storage.js';
@@ -303,4 +304,200 @@ test('SIA maps Hinglish concern queries to matching category topics and aligns r
     [{ locale: 'roman', text: 'Chacha ji ke liye Pilgrim Keratin&Amazonian Patua Smoothening Shampoo achha rahega.' }],
   );
   assert.deepEqual(aligned.map(item => item.name), ['Pilgrim Keratin&Amazonian Patua Smoothening Shampoo']);
+});
+
+test('universal variant helpers handle toy designs, independent stock, shared shades, and pricing', () => {
+  assert.ok(VARIANT_TYPES.includes('design'));
+  assert.equal(variantSkuPrefix('design'), 'D');
+  assert.equal(variantSkuPrefix('model'), 'M');
+
+  const toyProduct = {
+    sku: 'SGS-001',
+    price: 29900,
+    mrp: 39900,
+    variantsEnabled: true,
+    variantType: 'design',
+    variantSelectionRequired: true,
+    available: 14,
+    variants: [
+      { key: 'yellow-duck', name: 'Yellow Duck', sku: 'SGS-001-D01', variantType: 'design', price: 29900, mrp: 39900, available: 5, active: true, images: ['/duck.webp'] },
+      { key: 'pink-animal', name: 'Pink Animal', sku: 'SGS-001-D02', variantType: 'design', price: 31900, mrp: 39900, available: 3, active: true, images: ['/pink.webp'] },
+      { key: 'cute-owl', name: 'Cute Owl', sku: 'SGS-001-D03', variantType: 'design', price: 34900, mrp: 44900, available: 4, active: true, images: ['/owl.webp'] },
+      { key: 'red-animal', name: 'Red Animal', sku: 'SGS-001-D04', variantType: 'design', price: 29900, mrp: 39900, available: 2, active: true, images: ['/red.webp'] },
+      { key: 'green-dinosaur', name: 'Green Dinosaur', sku: 'SGS-001-D05', variantType: 'design', price: 29900, mrp: 39900, available: 0, active: true, images: ['/dino.webp'] },
+      { key: 'old-bear', name: 'Old Bear', sku: 'SGS-001-D06', variantType: 'design', price: 29900, mrp: 39900, available: 0, active: false, archived: true },
+    ],
+  };
+
+  assert.equal(variantTypeSlug(toyProduct), 'design');
+  assert.equal(variantTypeLabel(toyProduct), 'Design');
+  assert.equal(requiresVariantSelection(toyProduct), true);
+  assert.equal(activeProductVariants(toyProduct).length, 5);
+  assert.equal(effectiveStockVariant(toyProduct, 'green-dinosaur'), 'green-dinosaur');
+  assert.equal(priceLine(toyProduct, 'cute-owl').unitPrice, 34900);
+  assert.equal(priceLine(toyProduct, 'cute-owl').originalUnit, 44900);
+
+  const sharedShadeProduct = {
+    sku: 'SGS-002',
+    price: 25000,
+    mrp: 30000,
+    stock: { base: 10 },
+    variants: [
+      { key: 'rose-pink', name: 'Rose Pink', color: '#e91e63', available: 0 },
+      { key: 'nude-beige', name: 'Nude Beige', color: '#d7a98c', available: 0 },
+    ],
+  };
+  assert.equal(requiresVariantSelection(sharedShadeProduct), false);
+  assert.equal(effectiveStockVariant(sharedShadeProduct, 'rose-pink'), '');
+  assert.equal(isPhotoVariantProduct(toyProduct), true);
+  assert.equal(isPhotoVariantProduct(sharedShadeProduct), false);
+
+  // Mixed legacy shade + size variants without explicit photo mode must stay non-photo mode
+  const mixedLegacy = {
+    price: 4000,
+    mrp: 5000,
+    stock: {},
+    variants: [
+      { key: 'coral', name: 'Coral Peach', color: '#f38c6b', images: ['/lamp.webp'], active: true },
+      { key: 'nude', name: 'Nude Beige', color: '#e6c2a8', active: true },
+      { key: '100g', name: '100 g', active: true },
+    ],
+  };
+  assert.equal(isPhotoVariantProduct(mixedLegacy), false);
+
+  // Same price for all designs inherits main product selling price & MRP cleanly
+  const samePriceToys = {
+    price: 19900,
+    mrp: 59900,
+    variantsEnabled: true,
+    variantType: 'design',
+    sameVariantPrice: true,
+    variants: [
+      { key: 'yellow-duck', name: 'Yellow Duck', active: true, images: ['/duck.webp'] },
+      { key: 'cute-owl', name: 'Cute Owl', active: true, images: ['/owl.webp'] },
+    ],
+  };
+  assert.equal(isPhotoVariantProduct(samePriceToys), true);
+  assert.equal(priceLine(samePriceToys, 'cute-owl').unitPrice, 19900);
+  assert.equal(priceLine(samePriceToys, 'cute-owl').originalUnit, 59900);
+});
+
+test('assignVariantSkus preserves immutable variant SKUs across renames and reorders without reusing retired codes', () => {
+  const initial = assignVariantSkus('SGS-001', 'design', null, [
+    { key: 'yellow-duck', name: 'Yellow Duck', active: true },
+    { key: 'cute-owl', name: 'Cute Owl', active: true },
+  ]);
+  assert.equal(initial.variants[0].sku, 'SGS-001-D01');
+  assert.equal(initial.variants[1].sku, 'SGS-001-D02');
+  assert.equal(initial.variantSeq, 2);
+
+  const existingRow = { sku: 'SGS-001', variantSeq: initial.variantSeq, variants: initial.variants };
+  const updated = assignVariantSkus('SGS-001', 'design', existingRow, [
+    { key: 'cute-owl', name: 'Golden Cute Owl', active: true },
+    { key: 'yellow-duck', name: 'Yellow Duck', archived: true, active: false },
+    { key: 'green-dinosaur', name: 'Green Dinosaur', active: true },
+  ]);
+  assert.equal(updated.variants[0].sku, 'SGS-001-D02');
+  assert.equal(updated.variants[1].sku, 'SGS-001-D01');
+  assert.equal(updated.variants[2].sku, 'SGS-001-D03');
+  assert.equal(updated.variantSeq, 3);
+});
+
+test('product validator enforces unique variant SKUs and barcodes plus MRP >= selling price', () => {
+  const basePayload = {
+    name: 'Soft Toys Collection',
+    category: '507f1f77bcf86cd799439011',
+    price: 29900,
+    mrp: 39900,
+    unit: 'piece',
+    variantsEnabled: true,
+    variantType: 'design',
+    variantSelectionRequired: true,
+    variants: [
+      { key: 'yellow-duck', name: 'Yellow Duck', sku: 'SGS-001-D01', barcode: '8901234560011', price: 29900, mrp: 39900 },
+      { key: 'cute-owl', name: 'Cute Owl', sku: 'SGS-001-D02', barcode: '8901234560028', price: 34900, mrp: 44900 },
+    ],
+  };
+  assert.equal(productSchema.safeParse(basePayload).success, true);
+
+  const dupSku = {
+    ...basePayload,
+    variants: [
+      basePayload.variants[0],
+      { ...basePayload.variants[1], sku: 'SGS-001-D01' },
+    ],
+  };
+  assert.equal(productSchema.safeParse(dupSku).success, false);
+
+  const badMrp = {
+    ...basePayload,
+    variants: [
+      { key: 'yellow-duck', name: 'Yellow Duck', sku: 'SGS-001-D01', price: 39900, mrp: 29900 },
+    ],
+  };
+  assert.equal(productSchema.safeParse(badMrp).success, false);
+});
+
+test('multi-attribute combinations and variant-specific selling units validate and price accurately', () => {
+  const comboProduct = {
+    name: 'Plush Combo',
+    category: '507f1f77bcf86cd799439011',
+    price: 19900,
+    mrp: 39900,
+    unit: 'piece',
+    multiUnitEnabled: true,
+    variantSpecificUnits: true,
+    variantAttributes: [
+      { name: 'Design', displayType: 'image' },
+      { name: 'Size', displayType: 'size' },
+    ],
+    sellingUnits: [
+      { key: 'box-6', name: 'Box of 6', conversion: 6000, price: 99900, active: true },
+    ],
+    variantsEnabled: true,
+    variantType: 'design',
+    variants: [
+      {
+        key: 'duck-sm',
+        name: 'Yellow Duck — Small',
+        sku: 'SGS-005-D01',
+        attributes: [{ name: 'Design', value: 'Yellow Duck' }, { name: 'Size', value: 'Small' }],
+        allowedUnitKeys: ['box-6'],
+        price: 19900,
+        images: ['/uploads/duck.webp'],
+        active: true,
+      },
+      {
+        key: 'teddy-lg',
+        name: 'Large Teddy — Large',
+        sku: 'SGS-005-D02',
+        attributes: [{ name: 'Design', value: 'Large Teddy' }, { name: 'Size', value: 'Large' }],
+        allowedUnitKeys: [],
+        price: 49900,
+        images: ['/uploads/teddy.webp'],
+        active: true,
+      },
+    ],
+  };
+
+  assert.equal(productSchema.safeParse(comboProduct).success, true);
+  assert.equal(hasMultiAttributes(comboProduct), true);
+  assert.equal(productActiveSellingUnits(comboProduct, 'duck-sm').length, 1);
+  assert.equal(productActiveSellingUnits(comboProduct, 'teddy-lg').length, 0);
+  // Disallowed selling unit on Large Teddy safely falls back to base unit rather than applying Box of 6
+  assert.equal(priceLine(comboProduct, 'teddy-lg', 1000, 0, 0, undefined, { sellUnit: 'box-6', unitQuantity: 1000 }).sellUnit, '');
+
+  const dupCombo = {
+    ...comboProduct,
+    variants: [
+      comboProduct.variants[0],
+      {
+        ...comboProduct.variants[1],
+        key: 'duck-sm-2',
+        sku: 'SGS-005-D03',
+        attributes: [{ name: 'Size', value: 'Small' }, { name: 'Design', value: 'Yellow Duck' }],
+      },
+    ],
+  };
+  assert.equal(productSchema.safeParse(dupCombo).success, false);
 });

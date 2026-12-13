@@ -1,7 +1,7 @@
-import { priceLine,retailDay } from '../../Shared/pricing.mjs';
-import { Customer, Payment, Product, Sale, ShoppingRequest, StoreSettings } from '../models.js';
+import { priceLine, requiresVariantSelection, retailDay, variantTypeLabel } from '../../Shared/pricing.mjs';
+import { Customer, InventoryBatch, Payment, Product, Sale, ShoppingRequest, StoreSettings } from '../models.js';
 import { audit, transaction } from '../db.js';
-import { dateKey, fingerprint, invoiceCode, requireThat } from '../domain.js';
+import { dateKey, fingerprint, invoiceCode, requireThat, sellableFilter } from '../domain.js';
 import { liveRequestStates } from '../constants/experience.js';
 import { liveWindow,quoteItems,quoteSignature } from './shopping-requests.js';
 import { removeStock } from './stock-movements.js';
@@ -46,13 +46,26 @@ export async function checkout(data, user, zone, whatsappReady=false) {
     for (const line of data.items) {
       const product = await Product.findOne({ _id: line.product, status: 'active' }).session(session);
       requireThat(product, 422, 'A selected product is no longer active.');
+      if (!line.variant && product.variants?.some(v => !v.archived && v.active !== false)) {
+        const batches = await InventoryBatch.find({ product: product._id, quantity: { $gt: 0 }, ...sellableFilter() }).select('variant quantity').session(session).lean();
+        const stockMap = Object.create(null);
+        for (const b of batches) stockMap[b.variant || 'base'] = (stockMap[b.variant || 'base'] || 0) + b.quantity;
+        if (requiresVariantSelection({ ...product.toObject(), stock: stockMap })) {
+          requireThat(false, 422, 'Please select your preferred ' + variantTypeLabel(product).toLowerCase() + ' for ' + product.name + '.');
+        }
+      }
+      const matchedVariant = line.variant ? product.variants?.find(v => v.key === line.variant) : null;
       const taxRate = settings.taxEnabled ? product.tax : 0;
       const sellUnit = line.sellUnit || '';
       const totals=priceLine(product,line.variant,line.quantity,taxRate,line.discount,day,{sellUnit,unitQuantity:line.quantity,policy:unitPolicy});
       const { cost, allocations, sealedPack } = await removeStock(product, { ...line, sellUnit: totals.sellUnit, quantity: totals.sellQuantity }, { session, type: 'sale', actor: user, reference: number });
-      items.push({ product: product.id, category: product.category, name: product.name, sku: product.sku, variant: line.variant, unit: product.unit,
+      items.push({
+        product: product.id, category: product.category, name: product.name, sku: product.sku,
+        variant: line.variant, variantSku: matchedVariant?.sku || '', variantName: matchedVariant?.name || '',
+        variantImage: matchedVariant?.images?.[0] || product.images?.[0] || '', unit: product.unit,
         sellUnit: totals.sellUnit, sellUnitName: totals.sellUnitName, sellQuantity: totals.sellQuantity, conversion: totals.conversion, appliedOffer: totals.appliedOffer, sealedPack,
-        quantity: totals.baseQuantity, unitPrice:totals.unitPrice, sellingPrice:totals.sellingPrice, originalUnit:totals.originalUnit, customerSavings:totals.savings, taxRate, gross: totals.gross, discount: totals.discount, net: totals.net, tax: totals.tax, cost, allocations });
+        quantity: totals.baseQuantity, unitPrice:totals.unitPrice, sellingPrice:totals.sellingPrice, originalUnit:totals.originalUnit, customerSavings:totals.savings, taxRate, gross: totals.gross, discount: totals.discount, net: totals.net, tax: totals.tax, cost, allocations
+      });
     }
     const totals = totalsOf(items);
     const total = totals.net + totals.tax;

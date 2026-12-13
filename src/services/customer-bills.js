@@ -34,13 +34,13 @@ export function requestDocument(row) {
       const qtyUnits=Math.max(1,(item.sellQuantity??item.quantity)/1000);
       const originalUnit=item.quotedMrp||(disc>0?item.quotedUnit+Math.round(disc/qtyUnits):item.quotedUnit);
       return {
-        name:item.name,variant:item.variant||'',sellUnit:item.sellUnit,sellUnitName:item.sellUnitName,sellQuantity:item.sellQuantity,conversion:item.conversion,appliedOffer:item.appliedOffer,quantity:item.quantity,unitPrice:item.quotedUnit,originalUnit,discount:disc,total:item.quotedTotal,
+        name:item.name,variant:item.variant||'',variantSku:item.variantSku||'',variantName:item.variantName||'',variantImage:item.variantImage||'',sellUnit:item.sellUnit,sellUnitName:item.sellUnitName,sellQuantity:item.sellQuantity,conversion:item.conversion,appliedOffer:item.appliedOffer,quantity:item.quantity,unitPrice:item.quotedUnit,originalUnit,discount:disc,total:item.quotedTotal,
       };
     })};
 }
 
 const listFields='number createdAt invoice.currency items.quantity total refunds.net refunds.tax';
-const detailsFields='number createdAt invoice items.name items.variant items.unit items.sellUnit items.sellUnitName items.sellQuantity items.conversion items.appliedOffer items.quantity items.sellingPrice items.unitPrice items.originalUnit items.discount items.customerSavings items.net items.tax net tax total buyer.name refunds.net refunds.tax';
+const detailsFields='number createdAt invoice items.name items.variant items.variantSku items.variantName items.variantImage items.unit items.sellUnit items.sellUnitName items.sellQuantity items.conversion items.appliedOffer items.quantity items.sellingPrice items.unitPrice items.originalUnit items.discount items.customerSavings items.net items.tax net tax total buyer.name refunds.net refunds.tax';
 export function customerBill(sale,payments,details=false) {
   const refunded=(sale.refunds||[]).reduce((sum,row)=>sum+row.net+row.tax,0);
   const credit=(payments||[]).filter(row=>row.type==='sale'&&row.method==='credit').reduce((sum,row)=>sum+row.amount,0);
@@ -62,7 +62,7 @@ export function customerBill(sale,payments,details=false) {
         const unit=row.sellingPrice??row.unitPrice;
         const qtyUnits=Math.max(1,(row.sellQuantity??row.quantity)/1000);
         const originalUnit=row.originalUnit||(disc>0?unit+Math.round(disc/qtyUnits):unit);
-        return {name:row.name,variant:row.variant,unit:row.unit,sellUnit:row.sellUnit,sellUnitName:row.sellUnitName,sellQuantity:row.sellQuantity,conversion:row.conversion,appliedOffer:row.appliedOffer,quantity:row.quantity,
+        return {name:row.name,variant:row.variant,variantSku:row.variantSku||'',variantName:row.variantName||'',variantImage:row.variantImage||'',unit:row.unit,sellUnit:row.sellUnit,sellUnitName:row.sellUnitName,sellQuantity:row.sellQuantity,conversion:row.conversion,appliedOffer:row.appliedOffer,quantity:row.quantity,
           unitPrice:unit,originalUnit,discount:disc,tax:row.tax,total:row.net+row.tax};
       }),
       payments:payments.filter(row=>row.type==='sale').map(row=>({method:row.method,amount:row.amount})),

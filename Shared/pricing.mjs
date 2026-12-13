@@ -44,10 +44,123 @@ const ruleActiveOn = (rule, day) =>
   (!rule.startDate || rule.startDate <= day) &&
   (!rule.endDate || rule.endDate >= day);
 
+export const VARIANT_TYPES = Object.freeze([
+  'design',
+  'model',
+  'character',
+  'colour',
+  'shade',
+  'size',
+  'fragrance',
+  'material',
+  'pattern',
+  'finish',
+  'custom',
+]);
+
+const VARIANT_LABELS = {
+  design: ['Design', 'डिज़ाइन'],
+  model: ['Model', 'मॉडल'],
+  character: ['Character', 'कैरेक्टर'],
+  colour: ['Colour', 'रंग'],
+  color: ['Colour', 'रंग'],
+  shade: ['Shade', 'शेड'],
+  size: ['Size', 'साइज़'],
+  fragrance: ['Fragrance', 'खुशबू'],
+  material: ['Material', 'मटेरियल'],
+  pattern: ['Pattern', 'पैटर्न'],
+  finish: ['Finish', 'फ़िनिश'],
+};
+
+const VARIANT_PREFIXES = {
+  design: 'D',
+  character: 'D',
+  model: 'M',
+  colour: 'C',
+  color: 'C',
+  shade: 'S',
+  size: 'Z',
+  fragrance: 'F',
+  material: 'T',
+  pattern: 'P',
+  finish: 'N',
+};
+
+export function variantTypeSlug(product) {
+  if (!product) return 'design';
+  if (product.variantType) return String(product.variantType).trim().toLowerCase();
+  const list = (product.variants || []).filter(v => v && !v.archived && v.active !== false);
+  if (list.length > 0 && list.every(v => v.images?.length)) return 'design';
+  if (list.some(v => v.color)) return 'shade';
+  if (list.some(v => v.images?.length)) return 'design';
+  if (list.length > 0) return 'size';
+  return 'design';
+}
+
+export function variantTypeLabel(product, locale = 'en') {
+  const raw = String(product?.variantType || '').trim();
+  const slug = variantTypeSlug(product);
+  if (VARIANT_LABELS[slug]) return locale === 'hi' ? VARIANT_LABELS[slug][1] : VARIANT_LABELS[slug][0];
+  return raw || (locale === 'hi' ? 'विकल्प' : 'Variant');
+}
+
+export function variantSkuPrefix(variantType = '') {
+  return VARIANT_PREFIXES[String(variantType || '').trim().toLowerCase()] || 'V';
+}
+
+export function activeProductVariants(product) {
+  return (product?.variants || []).filter(v => v && !v.archived && v.active !== false);
+}
+
+const NON_PHOTO_VARIANT_TYPES = new Set(['shade', 'size']);
+
+export function isPhotoVariantProduct(product) {
+  const active = activeProductVariants(product);
+  if (!active.length || isSharedShadeProduct(product)) return false;
+  if (!active.some(v => (v.images?.length || 0) > 0)) return false;
+  const slug = variantTypeSlug(product);
+  if (!product?.variantType && active.some(v => v.color && !(v.images?.length))) return false;
+  return !NON_PHOTO_VARIANT_TYPES.has(slug);
+}
+
+export function hasMultiAttributes(product) {
+  const attrs = product?.variantAttributes || [];
+  if (attrs.length < 2) return false;
+  const active = activeProductVariants(product);
+  return active.some(v => (v.attributes?.length || 0) >= 2);
+}
+
+export function productActiveSellingUnits(product, variantKey = '', policy = {}) {
+  if (policy?.multiUnitSelling === false || !product?.multiUnitEnabled) return [];
+  const all = (product.sellingUnits || []).filter(unit => unit.active !== false);
+  if (!product.variantSpecificUnits || !variantKey) return all;
+  const matchedVariant = (product.variants || []).find(row => row.key === variantKey);
+  if (!matchedVariant || !Array.isArray(matchedVariant.allowedUnitKeys)) return all;
+  const allowed = new Set(matchedVariant.allowedUnitKeys);
+  return all.filter(unit => allowed.has(unit.key));
+}
+
+export function isSharedShadeProduct(product) {
+  const active = activeProductVariants(product);
+  if (!active.length) return false;
+  if (product?.variantType && String(product.variantType).toLowerCase() !== 'shade') return false;
+  const hasVariantStock = active.some(v => (product?.stock?.[v.key] || 0) > 0);
+  const hasImages = active.some(v => (v.images?.length || 0) > 0);
+  return !hasVariantStock && !hasImages && active.every(v => Boolean(v.color)) && (product?.stock?.base || 0) > 0;
+}
+
+export function requiresVariantSelection(product) {
+  const active = activeProductVariants(product);
+  if (!active.length) return false;
+  return product?.variantSelectionRequired === true;
+}
+
 export const effectiveStockVariant = (product, variant = '') => {
   if (!variant) return '';
   const match = product?.variants?.find(row => row.key === variant);
-  if (match?.color && !(product?.stock?.[variant] > 0) && (product?.stock?.base || 0) > 0) return '';
+  const type = String(product?.variantType || '').toLowerCase();
+  const shadeEligible = (!type || type === 'shade') && Boolean(match?.color) && !(match?.images?.length);
+  if (shadeEligible && !(product?.stock?.[variant] > 0) && (product?.stock?.base || 0) > 0) return '';
   return variant;
 };
 
@@ -57,14 +170,19 @@ export function baseUnitQuote(product, variant = '', day = retailDay()) {
   const variantMrp = matchedVariant?.mrp;
   const base = variantPrice ?? product.price;
   if (!Number.isSafeInteger(base) || base < 0) return null;
-  const mrp = Number.isSafeInteger(variantMrp) && variantMrp > 0
-    ? variantMrp
-    : variantPrice === undefined && Number.isSafeInteger(product.mrp) && product.mrp > 0
-      ? product.mrp
-      : 0;
+  const parentMrp = Number.isSafeInteger(product.mrp) && product.mrp > 0 ? product.mrp : 0;
+  let mrp = Number.isSafeInteger(variantMrp) && variantMrp > 0 ? variantMrp : 0;
   const direct = product.pricingMode === 'selling';
   const active = offerActive(product, day);
   const legacyRate = direct ? 0 : Math.max(0, product.discount || 0);
+  if (!mrp && parentMrp > 0) {
+    if (variantPrice === undefined || parentMrp > base) {
+      mrp = parentMrp;
+    } else if (direct && Number.isSafeInteger(product.price) && product.price > 0 && parentMrp > product.price) {
+      const scaledMrp = divider(base, parentMrp, product.price);
+      if (scaledMrp > base) mrp = scaledMrp;
+    }
+  }
   const saleUnit = direct ? (active || !mrp ? base : mrp) : base - divider(base, legacyRate, 10000);
   const originalUnit = mrp > saleUnit ? mrp : saleUnit;
   return {
@@ -83,8 +201,14 @@ export function resolveSellingUnit(product, variant = '', sellUnitKey = '', poli
   const baseQuote = baseUnitQuote(product, variant, day);
   if (!baseQuote) return null;
   const multiAllowed = policy.multiUnitSelling !== false && product.multiUnitEnabled === true;
+  const matchedVariant = variant ? product.variants?.find(row => row.key === variant) : null;
+  const variantAllowedUnits = product.variantSpecificUnits && Array.isArray(matchedVariant?.allowedUnitKeys)
+    ? new Set(matchedVariant.allowedUnitKeys)
+    : null;
   if (sellUnitKey && multiAllowed) {
-    const unit = product.sellingUnits?.find(row => row.key === sellUnitKey && row.active !== false);
+    const unit = product.sellingUnits?.find(row =>
+      row.key === sellUnitKey && row.active !== false && (!variantAllowedUnits || variantAllowedUnits.has(row.key)),
+    );
     if (unit) {
       const packPrice = unit.price;
       const conversion = unit.conversion;

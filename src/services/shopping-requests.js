@@ -1,5 +1,5 @@
 import { indianMobile } from '../../Shared/shopping.mjs';
-import { effectiveStockVariant,priceLine,retailDay } from '../../Shared/pricing.mjs';
+import { effectiveStockVariant, priceLine, requiresVariantSelection, retailDay, variantTypeLabel } from '../../Shared/pricing.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import QRCode from 'qrcode';
 import { Customer,Product, ShoppingRequest,StoreSettings } from '../models.js';
@@ -37,17 +37,19 @@ export function quoteSignature(items) {
   return fingerprint(items.map(item=>[String(item.product),item.variant||'',item.sellUnit||'',item.sellQuantity??item.quantity,item.quantity,item.unitPrice,item.sellingPrice,item.originalUnit,item.total,item.tax]).sort((a,b)=>String(a[0]+a[1]+a[2]).localeCompare(String(b[0]+b[1]+b[2]))));
 }
 export async function quoteItems(items,taxEnabled,{session,zone,policy}={}) {
-  const rows=await Product.find({_id:{$in:items.map(item=>item.product)},status:'active'}).select('name price tax mrp discount pricingMode offerTitle offerStart offerEnd unit variants multiUnitEnabled autoPackPricing quantityOffersEnabled sealedPackTracking sellingUnits quantityRules unitSettings category subcategory').session(session||null).lean();
+  const rows=await Product.find({_id:{$in:items.map(item=>item.product)},status:'active'}).select('name price tax mrp discount pricingMode offerTitle offerStart offerEnd unit variants variantsEnabled variantType variantSelectionRequired images multiUnitEnabled autoPackPricing quantityOffersEnabled sealedPackTracking sellingUnits quantityRules unitSettings category subcategory').session(session||null).lean();
   const byId=new Map((await augment(rows)).map(row=>[String(row._id),row]));
   const unitPolicy=policy||unitPolicyOf(await StoreSettings.findOne({key:'store'}).session(session||null).lean());
   const day=retailDay(new Date(),zone);
   return items.map(item=>{
     const product=byId.get(String(item.product));
     const variant=product?.variants?.find(row=>row.key===item.variant);
+    const variantActive=!item.variant || (!!variant && !variant.archived && variant.active!==false);
+    const missingSelection=!!product && !item.variant && requiresVariantSelection(product);
     const sellUnit=item.sellUnit||'';
     const sellQuantity=item.sellQuantity??item.quantity;
     const validSellUnit=!sellUnit||(unitPolicy.multiUnitSelling!==false&&product?.multiUnitEnabled===true&&product?.sellingUnits?.some(u=>u.key===sellUnit&&u.active!==false));
-    const valid=!!product && (!item.variant || !!variant) && validSellUnit;
+    const valid=!!product && variantActive && !missingSelection && validSellUnit;
     const quoted=valid?priceLine(product,item.variant,sellQuantity,taxEnabled?product.tax:0,0,day,{sellUnit,unitQuantity:sellQuantity,policy:unitPolicy}):null;
     const variantKey=effectiveStockVariant(product,item.variant)||'base';
     const baseAvailable=product?.stock?.[variantKey]||0;
@@ -60,7 +62,9 @@ export async function quoteItems(items,taxEnabled,{session,zone,policy}={}) {
     }
     return {...item,...quoted,sellUnit:quoted?.sellUnit??sellUnit,sellUnitName:quoted?.sellUnitName,sellQuantity:quoted?.sellQuantity??sellQuantity,
       quantity:quoted?.baseQuantity??item.quantity,product:String(item.product),name:product?.name || item.name || 'Unavailable product',
-      available,baseAvailable,unitPrice:quoted?.unitPrice??null,total:quoted?.total??null,active:valid,itemProduct:product,
+      variantSku:variant?.sku||item.variantSku||'',variantName:variant?.name||item.variantName||'',
+      variantImage:variant?.images?.[0]||product?.images?.[0]||item.variantImage||'',
+      available,baseAvailable,unitPrice:quoted?.unitPrice??null,total:quoted?.total??null,active:valid,missingSelection,itemProduct:product,
     };
   });
 }
@@ -83,6 +87,7 @@ async function checkedQuote(grouped,store,session,zone) {
   const baseRequested=new Map();
   for(const item of quote) {
     const product=item.itemProduct;
+    if(item.missingSelection)requireThat(false,422,'Please select your preferred '+variantTypeLabel(product).toLowerCase()+' for '+product.name+'.');
     requireThat(item.active && categories.has(String(product.category)) && (!product.subcategory || categories.has(String(product.subcategory))),404,'An item is no longer in the catalogue.');
     validateUnit(product,item.sellQuantity,item.variant,item.sellUnit||'');
     requireThat(item.available>=item.sellQuantity,409,item.name+' no longer has enough stock.');
@@ -99,8 +104,8 @@ export async function validateBag(items,user,zone) {
 }
 function assignRequestQuote(quote) {
   return {
-    items: quote.map(({product,variant,sellUnit,sellUnitName,sellQuantity,conversion,appliedOffer,quantity,name,sellingPrice,total,discount,savings,originalUnit})=>({
-      product,variant,sellUnit,sellUnitName,sellQuantity,conversion,appliedOffer,quantity,name,quotedUnit:sellingPrice,quotedTotal:total,quotedDiscount:discount,quotedSavings:savings,quotedMrp:originalUnit,
+    items: quote.map(({product,variant,variantSku,variantName,variantImage,sellUnit,sellUnitName,sellQuantity,conversion,appliedOffer,quantity,name,sellingPrice,total,discount,savings,originalUnit})=>({
+      product,variant,variantSku,variantName,variantImage,sellUnit,sellUnitName,sellQuantity,conversion,appliedOffer,quantity,name,quotedUnit:sellingPrice,quotedTotal:total,quotedDiscount:discount,quotedSavings:savings,quotedMrp:originalUnit,
     })),
     estimatedTotal: quote.reduce((sum,item)=>sum+item.total,0),
     pricingFingerprint: quoteSignature(quote),

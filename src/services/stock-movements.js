@@ -1,4 +1,4 @@
-import { divider, isWholeUnit } from '../../Shared/pricing.mjs';
+import { divider, isWholeUnit, requiresVariantSelection, variantTypeLabel } from '../../Shared/pricing.mjs';
 import { InventoryBatch, InventoryMovement, Product } from '../models.js';
 import { audit, transaction } from '../db.js';
 import { reportFailure } from '../utils/operational-log.js';
@@ -9,7 +9,8 @@ import { document } from '../utils/record.js';
 export const afterStock = (req, ids) => stockAlerts(req.app.get('io'), ids).catch(reportFailure('stock notifications'));
 
 export function validateUnit(product, quantity, variant, sellUnit = '') {
-  requireThat(!variant || product.variants.some(item => item.key === variant), 422, 'Variant does not exist for ' + product.name + '.');
+  const matched = variant ? product.variants.find(item => item.key === variant) : null;
+  requireThat(!variant || (matched && !matched.archived && matched.active !== false), 422, 'Selected ' + variantTypeLabel(product).toLowerCase() + ' does not exist or is archived for ' + product.name + '.');
   if (sellUnit) {
     const unit = (product.sellingUnits || []).find(item => item.key === sellUnit && item.active !== false);
     requireThat(unit, 422, 'Selling unit does not exist for ' + product.name + '.');
@@ -114,15 +115,34 @@ export async function removeStock(product, line, context) {
   if (line.batchId) eligible._id = line.batchId;
   let stockVariant = line.variant || '';
   let batches = await InventoryBatch.find(eligible).sort({ expiresAt: 1, createdAt: 1 }).session(context.session);
+  const matchedVariant = line.variant ? product.variants?.find(v => v.key === line.variant) : null;
+  const productType = String(product.variantType || '').toLowerCase();
+  const shadeFallbackAllowed = (!productType || productType === 'shade') && Boolean(matchedVariant?.color) && !(matchedVariant?.images?.length);
   if (
     context.type === 'sale' &&
     !line.batchId &&
     line.variant &&
     batches.length === 0 &&
-    product.variants?.some(v => v.key === line.variant && v.color)
+    shadeFallbackAllowed &&
+    !await InventoryBatch.exists({ product: product.id, variant: { $ne: '' }, quantity: { $gt: 0 }, ...sellableFilter() }).session(context.session)
   ) {
     stockVariant = '';
     batches = await InventoryBatch.find({ ...eligible, variant: '' }).sort({ expiresAt: 1, createdAt: 1 }).session(context.session);
+  }
+  if (
+    context.type === 'sale' &&
+    !line.batchId &&
+    !line.variant &&
+    batches.length === 0 &&
+    !requiresVariantSelection(product)
+  ) {
+    const activeKeys = (product.variants || []).filter(v => !v.archived && v.active !== false).map(v => v.key);
+    if (activeKeys.length) {
+      batches = await InventoryBatch.find({ ...eligible, variant: { $in: activeKeys } })
+        .sort({ expiresAt: 1, createdAt: 1 })
+        .session(context.session);
+      if (batches.length) stockVariant = batches[0].variant || '';
+    }
   }
   const stockLine = stockVariant === (line.variant || '') ? line : { ...line, variant: stockVariant };
   batches.sort((a, b) => (a.expiresAt ? +a.expiresAt : Infinity) - (b.expiresAt ? +b.expiresAt : Infinity));

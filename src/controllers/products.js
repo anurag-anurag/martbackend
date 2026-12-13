@@ -81,9 +81,11 @@ export const nextProductSku = async (_req,res) => res.json(await previewNextSku(
 
 export const scanProduct = async (req,res) => {
   const code = v.validate(v.required(60), req.params.code);
-  const row = await Product.findOne({ status: 'active', $or: [{ scanCodes: code }, { sku: code.toUpperCase() }] }).select(req.user.role === 'Cashier' ? activeProductFields : undefined).lean();
+  const upper = code.toUpperCase();
+  const row = await Product.findOne({ status: 'active', $or: [{ scanCodes: code }, { scanCodes: upper }, { sku: upper }] }).select(req.user.role === 'Cashier' ? activeProductFields : undefined).lean();
   requireThat(row, 404, 'Barcode or SKU not found.');
-  const scannedVariant = row.variants.find(variant => variant.barcode === code)?.key || '';
+  const scannedVariantObj = (row.variants || []).find(variant => !variant.archived && variant.active !== false && (variant.barcode === code || variant.sku === upper));
+  const scannedVariant = scannedVariantObj?.key || '';
   const scannedUnit = row.multiUnitEnabled
     ? (row.sellingUnits || []).find(unit => unit.active !== false && unit.barcode === code)?.key || ''
     : '';
@@ -151,10 +153,10 @@ export const bulkProducts = async (req,res) => {
   res.json({ updated: count });
 };
 
-const variantOpeningSchema = z.object({ variant: v.required(36), quantity: z.number().int().min(1).max(100_000_000) }).strict();
-const variantStockUpdateSchema = z.object({ variant: v.required(36), quantity: z.number().int().min(0).max(100_000_000) }).strict();
-const newProduct=v.product.safeExtend({opening:z.object({quantity:z.number().int().min(0).max(100_000_000).default(0),sellUnit:v.string(36).default(''),packs:v.packCountSchema,variantStocks:z.array(variantOpeningSchema).max(30).optional(),...v.batchFields}).strict().refine(value=>value.quantity>0||(value.packs?.some(p=>p.count>0))||(value.variantStocks?.length>0),'Opening stock needs a positive quantity.').optional()});
-const editProduct=v.product.safeExtend({variantStocks:z.array(variantStockUpdateSchema).max(30).optional()});
+const variantOpeningSchema = z.object({ variant: v.required(40), quantity: z.number().int().min(1).max(100_000_000) }).strict();
+const variantStockUpdateSchema = z.object({ variant: v.required(40), quantity: z.number().int().min(0).max(100_000_000) }).strict();
+const newProduct=v.product.safeExtend({opening:z.object({quantity:z.number().int().min(0).max(100_000_000).default(0),sellUnit:v.string(36).default(''),packs:v.packCountSchema,variantStocks:z.array(variantOpeningSchema).max(50).optional(),...v.batchFields}).strict().refine(value=>value.quantity>0||(value.packs?.some(p=>p.count>0))||(value.variantStocks?.length>0),'Opening stock needs a positive quantity.').optional()});
+const editProduct=v.product.safeExtend({variantStocks:z.array(variantStockUpdateSchema).max(50).optional(),migrateParentStock:z.array(variantOpeningSchema).max(50).optional()});
 export const createProduct=async (req,res)=>{
   const {opening,...data}=v.validate(newProduct,req.body);
   const created=await saveProduct(data,null,opening,req.user.id);
@@ -163,8 +165,8 @@ export const createProduct=async (req,res)=>{
   res.status(201).json(created);
 };
 export const updateProduct=async (req,res)=>{
-  const {variantStocks,...data}=v.validate(editProduct,req.body);
-  const product=await saveProduct(data,v.validate(v.id,req.params.id),undefined,req.user.id,variantStocks);
+  const {variantStocks,migrateParentStock,...data}=v.validate(editProduct,req.body);
+  const product=await saveProduct(data,v.validate(v.id,req.params.id),undefined,req.user.id,variantStocks,migrateParentStock);
   await stockAlerts(req.app.get('io'),[product.id]).catch(reportFailure('product notifications'));
   await maybeQueueModel(req,product).catch(error=>console.error("Queue product preview:",error.name));
   await notify(req.app.get('io'),{key:'product:'+product.id+':'+product.updatedAt.getTime(),kind:'product-updated',title:'Product updated',message:product.name,productId:product.id,roles:STOCK}).catch(reportFailure('product notifications'));

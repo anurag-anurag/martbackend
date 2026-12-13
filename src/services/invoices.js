@@ -174,7 +174,7 @@ export async function renderShoppingSummary(res,request,store,name,_qr,zone) {
     const qtyUnits=Math.max(1,(item.sellQuantity??item.quantity)/1000);
     const mrpUnit=item.originalUnit||(item.discount>0?item.unitPrice+Math.round(item.discount/qtyUnits):item.unitPrice);
     return {
-      name:[item.name,item.variant].filter(Boolean).join(' / '),
+      name:[item.name,item.variantName||item.variant].filter(Boolean).join(' — '),
       quantity:item.sellUnit&&item.sellUnitName&&item.conversion&&item.conversion!==1000
         ?`${(item.sellQuantity??item.quantity)/1000} ${item.sellUnitName} (${item.quantity/1000})`
         :item.quantity/1000,
@@ -220,9 +220,9 @@ export function writeInvoiceTo(stream,sale,payments,zone,{customerView=false}={}
     const displayQty=hasPack
       ?`${(item.sellQuantity??item.quantity)/1000} ${item.sellUnitName} (${item.quantity/1000} ${item.unit||''})`
       :item.quantity/1000+(item.unit?' '+item.unit:'');
-    return {name:[item.name,item.variant].filter(Boolean).join(' / '),quantity:displayQty,
+    return {name:[item.name,item.variantName||item.variant].filter(Boolean).join(' — '),quantity:displayQty,
       mrp:format(mrpUnit),unitPrice:format(unit),discount:savings>0?format(savings):'—',amount:format(item.net+item.tax),
-      notes:[item.sku&&'SKU '+item.sku,item.appliedOffer,mrpUnit>unit&&('MRP '+format(mrpUnit)+' -> Rate '+format(unit)),savings>0&&'Saved '+format(savings),
+      notes:[(item.variantSku||item.sku)&&'SKU '+(item.variantSku||item.sku),item.appliedOffer,mrpUnit>unit&&('MRP '+format(mrpUnit)+' -> Rate '+format(unit)),savings>0&&'Saved '+format(savings),
         sale.invoice.taxEnabled&&'GST '+format(item.tax)].filter(Boolean).join(' | ')};
   }));
   const discount=sale.items.reduce((sum,item)=>sum+Math.max(item.customerSavings||0,item.discount||0),0);

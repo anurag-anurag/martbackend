@@ -1,3 +1,4 @@
+import { activeProductVariants, isSharedShadeProduct } from '../../Shared/pricing.mjs';
 import { InventoryBatch, Notification, Payment, Product, Purchase, Sale, StoreSettings } from '../models.js';
 import { MANAGEMENT, SALES, STAFF, STOCK } from '../auth.js';
 import { dateKey, localDayStart } from '../domain.js';
@@ -23,17 +24,49 @@ export async function stockAlerts(io, ids) {
   const products = await Product.find({ _id: { $in: ids }, status: 'active' }).lean();
   const stocks = await InventoryBatch.aggregate([
     { $match: { product: { $in: products.map(product => product._id) }, quantity: { $gt: 0 }, $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }] } },
-    { $group: { _id: '$product', quantity: { $sum: '$quantity' } } },
+    { $group: { _id: { product: '$product', variant: { $ifNull: ['$variant', ''] } }, quantity: { $sum: '$quantity' } } },
   ]);
-  const available = new Map(stocks.map(stock => [String(stock._id), stock.quantity]));
+  const byProduct = new Map();
+  for (const row of stocks) {
+    const pid = String(row._id.product);
+    const map = byProduct.get(pid) || Object.create(null);
+    const vk = row._id.variant || 'base';
+    map[vk] = (map[vk] || 0) + row.quantity;
+    byProduct.set(pid, map);
+  }
   for (const product of products) {
-    const quantity = available.get(String(product._id)) || 0;
+    const pid = String(product._id);
+    const stockMap = byProduct.get(pid) || Object.create(null);
+    const activeVariants = activeProductVariants(product);
+    const variantTrack = activeVariants.length > 0 && !isSharedShadeProduct({ ...product, stock: stockMap });
+    if (variantTrack) {
+      for (const variant of activeVariants) {
+        const quantity = stockMap[variant.key] || 0;
+        const kind = quantity === 0 ? 'out-of-stock' : quantity <= product.threshold ? 'low-stock' : null;
+        const prefix = 'stock:' + pid + ':v:' + variant.key + ':';
+        await Notification.updateMany({ key: { $regex: '^' + prefix }, resolvedAt: null, kind: { $ne: kind } }, { resolvedAt: new Date() });
+        if (!kind || await Notification.exists({ key: { $regex: '^' + prefix }, kind, resolvedAt: null })) continue;
+        const episode = await Notification.countDocuments({ key: { $regex: '^' + prefix } });
+        const skuNote = variant.sku ? ' · ' + variant.sku : '';
+        await notify(io, {
+          key: prefix + episode,
+          kind,
+          title: quantity ? 'Low variant stock' : 'Variant out of stock',
+          productId: product.id || pid,
+          message: `${product.name} (${variant.name})${skuNote} · ${quantity / 1000} ${product.unit}`,
+          roles: STOCK,
+          severity: quantity ? 'warning' : 'critical',
+        });
+      }
+      continue;
+    }
+    const quantity = Object.values(stockMap).reduce((sum, q) => sum + q, 0);
     const kind = quantity === 0 ? 'out-of-stock' : quantity <= product.threshold ? 'low-stock' : null;
-    const prefix = 'stock:' + product._id + ':';
+    const prefix = 'stock:' + pid + ':';
     await Notification.updateMany({ key: { $regex: '^' + prefix }, resolvedAt: null, kind: { $ne: kind } }, { resolvedAt: new Date() });
     if (!kind || await Notification.exists({ key: { $regex: '^' + prefix }, kind, resolvedAt: null })) continue;
     const episode = await Notification.countDocuments({ key: { $regex: '^' + prefix } });
-    await notify(io, { key: prefix + episode, kind, title: quantity ? 'Low stock' : 'Out of stock', productId:product.id || String(product._id), message: product.name + ' · ' + quantity / 1000 + ' ' + product.unit, roles: STOCK, severity: quantity ? 'warning' : 'critical' });
+    await notify(io, { key: prefix + episode, kind, title: quantity ? 'Low stock' : 'Out of stock', productId:product.id || pid, message: product.name + ' · ' + quantity / 1000 + ' ' + product.unit, roles: STOCK, severity: quantity ? 'warning' : 'critical' });
   }
 }
 export async function scanAlerts(io, zone, now = new Date()) {

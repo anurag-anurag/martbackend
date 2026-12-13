@@ -1,15 +1,15 @@
 import { divider } from '../../Shared/pricing.mjs';
 import { z } from 'zod';
-import { Category, InventoryBatch, Product, StoreSettings, Supplier } from '../models.js';
+import { Category, InventoryBatch, Product, Sale, StoreSettings, Supplier } from '../models.js';
 import { audit, transaction } from '../db.js';
 import { requireThat, sellableFilter } from '../domain.js';
 import * as v from '../validation.js';
-import { allocateNextSku, ensureSkuCounter, syncSkuCounterFor } from './sku.js';
+import { allocateNextSku, assignVariantSkus, ensureSkuCounter, syncSkuCounterFor } from './sku.js';
 import { addStock, removeStock } from './stock-movements.js';
 
-export const activeProductFields = 'sku barcode scanCodes name nameHi category subcategory brand description tags searchKeywords images modelPath modelSource modelIllustrative spinImages unit netQuantity netUnit price mrp discount pricingMode offerTitle offerStart offerEnd inOffer tax variants multiUnitEnabled autoPackPricing quantityOffersEnabled sealedPackTracking sellingUnits quantityRules unitSettings status featured newArrival sold createdAt';
+export const activeProductFields = 'sku barcode scanCodes name nameHi category subcategory brand description tags searchKeywords images modelPath modelSource modelIllustrative spinImages unit netQuantity netUnit price mrp discount pricingMode offerTitle offerStart offerEnd inOffer tax variantsEnabled variantType sameVariantPrice variantSpecificUnits variantAttributes variantSelectionRequired variantSeq variants multiUnitEnabled autoPackPricing quantityOffersEnabled sealedPackTracking sellingUnits quantityRules unitSettings status featured newArrival sold createdAt';
 
-export const fields = ['sku','barcode','name','nameHi','category','subcategory','brand','description','tags','searchKeywords','unit','netQuantity','netUnit','purchasePrice','price','mrp','discount','pricingMode','offerTitle','offerStart','offerEnd','inOffer','tax','threshold','supplier','status','featured','newArrival','images','variants','multiUnitEnabled','autoPackPricing','quantityOffersEnabled','sealedPackTracking','sellingUnits','quantityRules','unitSettings','modelPath','modelIllustrative','spinImages'];
+export const fields = ['sku','barcode','name','nameHi','category','subcategory','brand','description','tags','searchKeywords','unit','netQuantity','netUnit','purchasePrice','price','mrp','discount','pricingMode','offerTitle','offerStart','offerEnd','inOffer','tax','threshold','supplier','status','featured','newArrival','images','variantsEnabled','variantType','sameVariantPrice','variantSpecificUnits','variantAttributes','variantSelectionRequired','variants','multiUnitEnabled','autoPackPricing','quantityOffersEnabled','sealedPackTracking','sellingUnits','quantityRules','unitSettings','modelPath','modelIllustrative','spinImages'];
 
 export const querySchema = z.object({
   photos:z.enum(['only']).optional(),
@@ -29,11 +29,12 @@ export async function ensureProductFields(data, session) {
   if (data.supplier) requireThat(await Supplier.exists({ _id: data.supplier }).session(session), 422, 'Supplier does not exist.');
   const clean = {
     ...data,
-    scanCodes: [
+    variantsEnabled: data.variantsEnabled ?? ((data.variants?.length || 0) > 0),
+    scanCodes: [...new Set([
       data.barcode,
-      ...(data.variants || []).map(variant => variant.barcode),
+      ...(data.variants || []).flatMap(variant => [variant.barcode, variant.sku]),
       ...(data.sellingUnits || []).map(unit => unit.barcode),
-    ].filter(Boolean),
+    ].filter(Boolean))],
   };
   if(clean.pricingMode==='selling')clean.discount=clean.mrp>clean.price?divider(clean.mrp-clean.price,10000,clean.mrp):0;
   if (clean.netQuantity == null || !clean.netUnit) {
@@ -86,7 +87,11 @@ export async function augment(products) {
     const key = String(product._id);
     const stock = stockMap.get(key) || {};
     const packStock = packMap.get(key) || {};
-    return { ...product, available: Object.values(stock).reduce((total, quantity) => total + quantity, 0), stock, packStock };
+    const archivedKeys = new Set((product.variants || []).filter(v => v.archived).map(v => v.key));
+    const available = Object.entries(stock)
+      .filter(([vk]) => !archivedKeys.has(vk))
+      .reduce((total, [, quantity]) => total + quantity, 0);
+    return { ...product, available, stock, packStock };
   });
 }
 
@@ -101,7 +106,7 @@ export function closeEnough(a, b) {
   return true;
 }
 
-export async function saveProduct(data,key,opening,actor,variantStocks) {
+export async function saveProduct(data, key, opening, actor, variantStocks, migrateParentStock) {
   if (!key) await ensureSkuCounter();
   return transaction(async session => {
     const row = key ? await Product.findById(key).session(session) : new Product();
@@ -113,13 +118,38 @@ export async function saveProduct(data,key,opening,actor,variantStocks) {
       delete clean.sku;
       const keys = new Set((data.variants || []).map(variant => variant.key));
       const removed = row.variants.filter(variant => !keys.has(variant.key)).map(variant => variant.key);
-      if (removed.length) requireThat(!await InventoryBatch.exists({ product: row.id, variant: { $in: removed } }).session(session), 409, 'Keep variant keys that have inventory history.');
+      if (removed.length) {
+        const [hasBatches, hasSales] = await Promise.all([
+          InventoryBatch.exists({ product: row.id, variant: { $in: removed } }).session(session),
+          Sale.exists({ 'items.product': row._id, 'items.variant': { $in: removed } }).session(session),
+        ]);
+        requireThat(!hasBatches && !hasSales, 409, 'Variants with stock or sales history cannot be deleted. Archive them instead.');
+      }
       requireThat(!row.quantity || row.unit === clean.unit,409,'Remove stock before changing the unit of measure.');
       if (row.quantity) delete clean.purchasePrice;
       if (!clean.barcode) row.barcode = undefined;
     } else {
       if (!clean.sku) clean.sku = await allocateNextSku(session);
       else await syncSkuCounterFor(clean.sku, session);
+    }
+    const parentSku = key ? row.sku : clean.sku;
+    if (clean.variants?.length) {
+      const normalizedIncoming = clean.sameVariantPrice
+        ? clean.variants.map(v => {
+          const rest = { ...v };
+          delete rest.price;
+          delete rest.mrp;
+          return rest;
+        })
+        : clean.variants;
+      const assigned = assignVariantSkus(parentSku, clean.variantType ?? row.variantType, row, normalizedIncoming);
+      clean.variants = assigned.variants;
+      clean.variantSeq = assigned.variantSeq;
+      clean.scanCodes = [...new Set([
+        clean.barcode,
+        ...clean.variants.flatMap(variant => [variant.barcode, variant.sku]),
+        ...(clean.sellingUnits || []).map(unit => unit.barcode),
+      ].filter(Boolean))];
     }
     if(Object.hasOwn(clean,'modelPath') && clean.modelPath!==row.modelPath)row.modelSource='manual';
     if (clean.netQuantity === undefined) {
@@ -136,19 +166,36 @@ export async function saveProduct(data,key,opening,actor,variantStocks) {
         await addStock(
           row,
           { quantity: vs.quantity, variant: vs.variant, batch: opening.batch, manufacturedAt: opening.manufacturedAt, expiresAt: opening.expiresAt },
-          { session, actor, type: 'opening', reason: 'Initial shade stock' },
+          { session, actor, type: 'opening', reason: 'Initial variant stock' },
         );
       }
     }
-    if (key && variantStocks?.length) {
+    if (key && migrateParentStock?.length) {
+      const totalAllocated = migrateParentStock.reduce((sum, entry) => sum + entry.quantity, 0);
+      const baseBatches = await InventoryBatch.find({ product: row.id, variant: '', quantity: { $gt: 0 }, ...sellableFilter() }).select('quantity').session(session).lean();
+      const baseAvailable = baseBatches.reduce((sum, batch) => sum + batch.quantity, 0);
+      requireThat(totalAllocated > 0 && totalAllocated <= baseAvailable, 422, 'Allocated variant stock cannot exceed existing unallocated stock (' + baseAvailable / 1000 + ' ' + row.unit + ').');
+      for (const entry of migrateParentStock) {
+        requireThat(clean.variants?.some(v => v.key === entry.variant && !v.archived), 422, 'Allocation target variant is missing or archived.');
+      }
+      const { cost } = await removeStock(row, { quantity: totalAllocated, variant: '' }, { session, actor, type: 'adjustment', reason: 'Converted parent stock into product variants' });
+      let remainingCost = cost;
+      for (let i = 0; i < migrateParentStock.length; i++) {
+        const entry = migrateParentStock[i];
+        const sliceCost = i === migrateParentStock.length - 1 ? remainingCost : Math.round((cost * entry.quantity) / totalAllocated);
+        remainingCost -= sliceCost;
+        const unitCost = Math.round((sliceCost * 1000) / entry.quantity);
+        await addStock(row, { quantity: entry.quantity, variant: entry.variant, unitCost }, { session, actor, type: 'adjustment', reason: 'Allocated from existing product stock' });
+      }
+    } else if (key && variantStocks?.length) {
       for (const vs of variantStocks) {
         const currentBatches = await InventoryBatch.find({ product: row.id, variant: vs.variant, quantity: { $gt: 0 }, ...sellableFilter() }).select('quantity').session(session).lean();
         const currentQty = currentBatches.reduce((sum, batch) => sum + batch.quantity, 0);
         const delta = vs.quantity - currentQty;
         if (delta > 0) {
-          await addStock(row, { quantity: delta, variant: vs.variant }, { session, actor, type: 'adjustment', reason: 'Updated shade stock' });
+          await addStock(row, { quantity: delta, variant: vs.variant }, { session, actor, type: 'adjustment', reason: 'Updated variant stock' });
         } else if (delta < 0) {
-          await removeStock(row, { quantity: -delta, variant: vs.variant }, { session, actor, type: 'adjustment', reason: 'Updated shade stock' });
+          await removeStock(row, { quantity: -delta, variant: vs.variant }, { session, actor, type: 'adjustment', reason: 'Updated variant stock' });
         }
       }
     }

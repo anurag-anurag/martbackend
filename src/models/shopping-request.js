@@ -12,6 +12,9 @@ export const ShoppingRequest = model(
       embedded({
         product: oid("Product", req),
         variant: str(),
+        variantSku: str(),
+        variantName: str(),
+        variantImage: str(),
         sellUnit: str({ default: '' }),
         sellUnitName: str(),
         sellQuantity: integer({ default: undefined }),

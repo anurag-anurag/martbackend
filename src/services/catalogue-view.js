@@ -40,6 +40,9 @@ function exposed(product,policy,unitPolicy,day,processing) {
   }
   row.stock=stock;
   row.packStock=packStock;
+  const archivedKeys=new Set((row.variants||[]).filter(v=>v.archived||v.active===false).map(v=>v.key));
+  row.available=Object.entries(stock).filter(([vk])=>!archivedKeys.has(vk)).reduce((sum,[,q])=>sum+q,0);
+  row.variants=(row.variants||[]).filter(v=>!v.archived&&v.active!==false);
   if (!policy.prices) {
     for(const key of ['price','mrp','discount','tax','offerTitle','offerStart','offerEnd'])delete row[key];
     row.variants=row.variants?.map(({price:_price,mrp:_mrp,...variant})=>variant) || [];

@@ -2,13 +2,24 @@ import { oid, str, integer, req, embedded, model } from './schema.js';
 
 export const ProductVariant = embedded({
   key: str(req),
+  sku: str({ uppercase: true }),
   name: str(req),
+  variantType: str(),
+  images: [String],
   color: str(),
+  size: str(),
   shadeNumber: str(),
   finish: str(),
   barcode: str(),
+  unit: str(),
   price: integer({ default: undefined }),
   mrp: integer({ default: undefined }),
+  sortOrder: integer({ default: 0 }),
+  attributes: { type: [embedded({ name: str(req), value: str(req) })], default: undefined },
+  allowedUnitKeys: { type: [String], default: undefined },
+  isDefault: { type: Boolean, default: false },
+  active: { type: Boolean, default: true },
+  archived: { type: Boolean, default: false },
 });
 
 export const SellingUnit = embedded({
@@ -78,6 +89,13 @@ export const Product = model(
     threshold: integer({ default: 5000 }),
     sold: integer(),
     supplier: oid("Supplier"),
+    variantsEnabled: { type: Boolean, default: false },
+    variantType: str(),
+    sameVariantPrice: { type: Boolean, default: false },
+    variantSpecificUnits: { type: Boolean, default: false },
+    variantAttributes: { type: [embedded({ name: str(req), displayType: str({ enum: ['image', 'color', 'size', 'text', 'dropdown'], default: 'text' }) })], default: undefined },
+    variantSelectionRequired: { type: Boolean, default: undefined },
+    variantSeq: { type: Number, default: 0 },
     variants: [ProductVariant],
     status: str({ enum: ["active", "draft", "archived"], default: "active" }),
     featured: { type: Boolean, default: false },
@@ -91,6 +109,13 @@ export const Product = model(
       {
         unique: true,
         partialFilterExpression: { "scanCodes.0": { $exists: true } },
+      },
+    ],
+    [
+      { "variants.sku": 1 },
+      {
+        unique: true,
+        partialFilterExpression: { "variants.sku": { $type: "string", $gt: "" } },
       },
     ],
   ],
