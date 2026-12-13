@@ -62,9 +62,19 @@ export function createApp(config) {
   app.get('/uploads/:file',async(req,res,next)=>{
     const file=req.params.file;
     if(!file.startsWith('generated-')){
-      if(media.kind==='disk')return next();
       if(!isPublicUpload(file))return res.sendStatus(404);
-      return media.serve(res,file);
+      const variantMatch=file.match(/^([a-f0-9-]{36})-(320|800)\.webp$/);
+      if(media.kind==='disk'){
+        if(!variantMatch||await media.find(file))return next();
+      }else{
+        if(await media.find(file))return media.serve(res,file);
+        if(!variantMatch)return res.sendStatus(404);
+      }
+      const candidates=variantMatch[2]==='320'?[`${variantMatch[1]}-small.webp`,`${variantMatch[1]}-display.webp`]:[`${variantMatch[1]}-display.webp`];
+      for(const fallbackKey of candidates){
+        if(await media.find(fallbackKey))return media.serve(res,fallbackKey,{maxAgeSeconds:300});
+      }
+      return res.sendStatus(404);
     }
     if(file.length!==50||!file.endsWith('.glb'))return res.sendStatus(404);
     const publishedPath='/uploads/'+file;

@@ -5,11 +5,11 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import mongoose from 'mongoose';
 
-const uploadName='[a-f0-9-]{36}(?:-(?:display|small))?\\.(?:jpg|png|webp|glb|gltf)';
+const uploadName='[a-f0-9-]{36}(?:-(?:display|small|320|480|800))?\\.(?:jpg|png|webp|glb|gltf)';
 const publicPattern=new RegExp('^'+uploadName+'$');
-const storedPattern=new RegExp('^(?:'+uploadName+'|\\.original-photos/[a-f0-9-]{36}\\.(?:jpg|png|webp)|\\.generation/[a-f0-9]{24}/model\\.glb)$');
+const storedPattern=new RegExp('^(?:'+uploadName+'|\\.original-photos/[a-f0-9-]{36}\\.(?:jpg|png|webp|heic)|\\.generation/[a-f0-9]{24}/model\\.glb)$');
 const creativePattern = /^\.creative\/[a-f0-9-]{36}(?:\.(?:jpg|png|webp)|-(?:display|small)\.webp|-fallback\.png)$/;
-const types={'.jpg':'image/jpeg','.png':'image/png','.webp':'image/webp','.glb':'model/gltf-binary','.gltf':'model/gltf+json'};
+const types={'.jpg':'image/jpeg','.png':'image/png','.webp':'image/webp','.heic':'image/heic','.glb':'model/gltf-binary','.gltf':'model/gltf+json'};
 export const isPublicUpload=name=>publicPattern.test(name);
 export const isStoredMedia=name=>storedPattern.test(name)||creativePattern.test(name);
 export const generatedModelKey=id=>'.generation/'+id+'/model.glb';
@@ -68,12 +68,12 @@ export function createMediaStore(directory,mode='disk') {
       await pipeline(storage.stream(file),createWriteStream(destination,{flags:'wx'}));
       return destination;
     },
-    async serve(res,key,{privateFile=false,revocable=false}={}) {
+    async serve(res,key,{privateFile=false,revocable=false,maxAgeSeconds=604800}={}) {
       const file=await storage.find(key);
       if(!file)return res.sendStatus(404);
       res.set({
         'Content-Type':types[path.extname(key)],'Content-Length':String(file.length),
-        'Cache-Control':privateFile?'private, no-store':revocable?'no-store':'public, max-age=604800',
+        'Cache-Control':privateFile?'private, no-store':revocable?'no-store':`public, max-age=${maxAgeSeconds}`,
       });
       if(res.req.method==='HEAD')return res.end();
       await pipeline(storage.stream(file),res);

@@ -10,6 +10,9 @@ import { formatSku, parseSgsSequence } from '../src/services/sku.js';
 import { splitSpeechChunks } from '../src/services/speech.js';
 import { answerConversation } from '../src/services/sia-provider.js';
 import { ProductAiUsage } from '../src/services/product-ai-storage.js';
+import sharp from 'sharp';
+import { processProductPhotograph } from '../src/services/image-processor.js';
+import { imageExtension } from '../src/services/uploads.js';
 
 test('line amounts round to integer paise and GST follows discounts',() => {
   assert.deepEqual(lineTotals(19999,1500,1250,500),{gross:29999,discount:3750,net:26249,tax:1312,total:27561});
@@ -221,4 +224,83 @@ test('invoice code stays concise at 12 characters with prefix and month tag', ()
   const code = invoiceCode('SM', '2026-12-07');
   assert.equal(code.length, 12);
   assert.match(code, /^SM-2612[0-9A-Z]{5}$/);
+});
+
+test('smart image processor trims uniform whitespace, corrects EXIF orientation, preserves complex backgrounds, and generates responsive square variants', async () => {
+  const tallBottle = await sharp({ create: { width: 800, height: 1200, channels: 3, background: '#ffffff' } })
+    .composite([{ input: await sharp({ create: { width: 240, height: 700, channels: 3, background: '#1e6b52' } }).png().toBuffer(), left: 280, top: 250 }])
+    .png().toBuffer();
+  const wideBox = await sharp({ create: { width: 1200, height: 700, channels: 3, background: '#f9f9f9' } })
+    .composite([{ input: await sharp({ create: { width: 720, height: 220, channels: 3, background: '#c96f53' } }).png().toBuffer(), left: 240, top: 240 }])
+    .jpeg().toBuffer();
+  const complexShelf = await sharp({ create: { width: 900, height: 1100, channels: 3, background: '#6c5a4e' } })
+    .composite([
+      { input: await sharp({ create: { width: 450, height: 550, channels: 3, background: '#b3957b' } }).png().toBuffer(), left: 0, top: 0 },
+      { input: await sharp({ create: { width: 380, height: 640, channels: 3, background: '#21589c' } }).png().toBuffer(), left: 260, top: 230 },
+    ]).jpeg().toBuffer();
+  const rotated = await sharp({ create: { width: 900, height: 520, channels: 3, background: '#2d7a4f' } }).withMetadata({ orientation: 6 }).jpeg().toBuffer();
+  const transparentPng = await sharp({ create: { width: 700, height: 700, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+    .composite([{ input: await sharp({ create: { width: 340, height: 340, channels: 4, background: { r: 220, g: 50, b: 90, alpha: 1 } } }).png().toBuffer(), left: 180, top: 180 }])
+    .png().toBuffer();
+  const tiny = await sharp({ create: { width: 180, height: 140, channels: 3, background: '#886655' } }).png().toBuffer();
+
+  const [bottleRes, wideRes, shelfRes, rotRes, alphaRes, tinyRes, manualRes] = await Promise.all([
+    processProductPhotograph(tallBottle),
+    processProductPhotograph(wideBox),
+    processProductPhotograph(complexShelf),
+    processProductPhotograph(rotated),
+    processProductPhotograph(transparentPng),
+    processProductPhotograph(tiny),
+    processProductPhotograph(tallBottle, { mode: 'manual', zoom: 1.4, rotate: 90, offsetX: 0.06, offsetY: -0.04 }),
+  ]);
+
+  assert.equal(bottleRes.trimmed, true);
+  assert.ok(bottleRes.occupancy >= 85 && bottleRes.occupancy <= 96);
+  assert.equal(wideRes.trimmed, true);
+  assert.ok(wideRes.occupancy >= 85 && wideRes.occupancy <= 96);
+  assert.ok(shelfRes.preparedWidth >= 900 && shelfRes.preparedHeight >= 900);
+  assert.equal(rotRes.sourceWidth, 520);
+  assert.equal(rotRes.sourceHeight, 900);
+  assert.equal(alphaRes.transparent, true);
+  assert.equal(tinyRes.quality.lowResolution, true);
+  assert.equal(manualRes.adjust.rotate, 90);
+  assert.equal(manualRes.adjustKey, 'manual:90:1.4:0.06:-0.04');
+
+  for (const [key, size] of [['320', 320], ['480', 480], ['800', 800], ['1000', 1000]]) {
+    const meta = await sharp(bottleRes.variants[key].buffer).metadata();
+    assert.equal(meta.width, size);
+    assert.equal(meta.height, size);
+    assert.equal(meta.format, 'webp');
+  }
+
+  const fakeHeic = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypheic0000')]);
+  assert.equal(imageExtension(fakeHeic), 'heic');
+});
+
+test('SIA maps Hinglish concern queries to matching category topics and aligns returned cards strictly to recommended items', async () => {
+  const [{ parseRequest }, { alignCardsWithReply, relatedCategories }] = await Promise.all([
+    import('../src/services/sia-language.js'),
+    import('../src/services/sia-assistant.js'),
+  ]);
+  const parsed = parseRequest('mere chacha ji k baal jhad rhe hai unke liye kuch btao');
+  assert.equal(parsed.term, 'hair');
+  assert.doesNotMatch(parsed.clean, /\b(?:chacha|ji|rhe|kuch|btao)\b/);
+
+  const cats = [
+    { _id: 'cat-toys', name: 'Toys' },
+    { _id: 'cat-skin', name: 'Skin care' },
+    { _id: 'cat-hair', name: 'Hair care' },
+  ];
+  const matched = relatedCategories(cats, parsed.plain);
+  assert.equal(matched[0]?._id, 'cat-hair');
+
+  const aligned = alignCardsWithReply(
+    [
+      { id: '1', name: 'Neem' },
+      { id: '2', name: "Exceed's Kids Helicopter" },
+      { id: '3', name: 'Pilgrim Keratin&Amazonian Patua Smoothening Shampoo' },
+    ],
+    [{ locale: 'roman', text: 'Chacha ji ke liye Pilgrim Keratin&Amazonian Patua Smoothening Shampoo achha rahega.' }],
+  );
+  assert.deepEqual(aligned.map(item => item.name), ['Pilgrim Keratin&Amazonian Patua Smoothening Shampoo']);
 });

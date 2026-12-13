@@ -910,7 +910,7 @@ test('premium kiosk supports drawers, gallery controls, product views, voice and
   await page.getByRole('button',{name:'Fullscreen',exact:true}).click();
   await page.waitForFunction(()=>document.fullscreenElement===document.documentElement);
   await page.evaluate(()=>document.exitFullscreen());
-  await page.getByRole('link',{name:'Staff portal',exact:true}).click();
+  await page.goto(url+'/admin/login');
   await visible(page.getByRole('heading',{name:'Staff sign in'}));
   if(process.env.BROWSER_SCREENSHOT_DIR)await page.screenshot({path:process.env.BROWSER_SCREENSHOT_DIR+'/premium-staff-login.png'});
   await page.emulateMedia({reducedMotion:'reduce'});

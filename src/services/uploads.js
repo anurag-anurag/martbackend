@@ -7,6 +7,10 @@ export function imageExtension(bytes) {
   if (bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) return 'png';
   if (bytes.subarray(0,3).equals(Buffer.from([255,216,255]))) return 'jpg';
   if (bytes.toString('ascii',0,4) === 'RIFF' && bytes.toString('ascii',8,12) === 'WEBP') return 'webp';
+  if (bytes.toString('ascii',4,8) === 'ftyp') {
+    const brand = bytes.toString('ascii',8,12).toLowerCase();
+    if (['heic','heix','hevc','hevx','mif1','msf1'].includes(brand)) return 'heic';
+  }
   return null;
 }
 

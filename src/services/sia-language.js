@@ -12,8 +12,9 @@ const catalogueTerms = [
   ['eyeliner', /\beye\s*liner\b|आईलाइनर/iu], ['mascara', /\bmascara\b|मस्कारा/iu],
   ['nail polish', /\bnail (?:polish|paint)\b|नेल पॉलिश/iu], ['color corrector', /\bcolou?r corrector\b|कलर करेक्टर/iu],
   ['bronzer', /\bbronzer\b|ब्रॉन्जर/iu], ['contour', /\bcontour\b|कंटूर/iu],
-  ['eyebrow', /\beye\s*brow\b|आइब्रो/iu], ['shampoo', /\bshampoo\b|शैम्पू|शैंपू/iu],
+  ['eyebrow', /\beye\s*brow\b|आइब्रो/iu], ['shampoo', /\b(?:shampoo|dandruff|roosi)\b|शैम्पू|शैंपू|रूसी/iu],
   ['conditioner', /\bconditioner\b|कंडीशनर/iu], ['hair oil', /\bhair\s*oil\b|हेयर ऑयल|तेल/iu],
+  ['hair', /\b(?:hair\s*fall|hairfall|scalp|hair|baal|baalon|balon)\b|बाल(?:ों)?|झड़/iu],
   ['face wash', /\bface\s*wash\b|फेस वॉश/iu], ['sunscreen', /\bsun\s*screen\b|सनस्क्रीन/iu],
   ['serum', /\bserums?\b|सीरम/iu], ['toner', /\btoners?\b|टोनर/iu],
   ['cleanser', /\bcleansers?\b|क्लींजर/iu], ['lotion', /\blotions?\b|लोशन/iu],
@@ -88,8 +89,8 @@ export function parseRequest(message) {
   const clean = norm(plain
     .replace(budget?.[0] || /(?!) /u, ' ')
     .replace(quantity?.[0] || /(?!) /u, ' ')
-    .replace(/\b(?:show(?: me)?|find(?: me)?|search(?: for)?|tell me|what (?:is|are)|how (?:much|to|do)|why|when|can i|should i|recommend|suggest|need|want|looking for|do you have|please|available|in[ -]stock|affordable|best|good|better|explain|difference|between|benefits?|uses?|apply|under|below|more|cheaper|cheapest|sasta|sasti|acch?[aei]|sabse|mujhe|mere|batao|btao|bataiye|dikhao|dikha|dikhana|chahiye|kitn[aei]|ka|ke|ki|ko|kya|kar|karo|karna|krna|kaise|kaun|kauns[aei]|kons[aei]|liye|baare|bare|samjhao|fayda|fayde|farak|lagate|lagaye|lagana|use|hai|hain|hoga|honge|hota|hoti|mein|me|se|par|pe|na|yaar|bhai|makeup kit|routine|compare|versus|vs|details|about|price of|price|cost|of|for|this|that|shades?|finish|colours?|colors?|in|and|or|the|real|products?|options?|anything|ones?|here|wala|wali|do|i|a|some)\b/giu, ' ')
-    .replace(/मुझे|दिखाओ|दिखाइए|चाहिए|बताओ|बताइए|समझाओ|कैसे|कौन|क्या|अच्छा|अच्छी|सबसे|लिए|बारे|फ़ायदे|फायदे|फ़र्क|फर्क|लगाते|लगाएं|कितना|कितने|कीमत|रुपये|प्रोडक्ट|शेड|रंग|वाला|वाली|वाले|(?:^|\s)(?:का|के|की|है|हैं|में|से|तक|पर|को|होता|होती)(?=\s|$)/gu, ' '));
+    .replace(/\b(?:show(?: me)?|find(?: me)?|search(?: for)?|tell me|what (?:is|are)|how (?:much|to|do)|why|when|can i|should i|recommend|suggest|need|want|looking for|do you have|please|available|in[ -]stock|affordable|best|good|better|explain|difference|between|benefits?|uses?|apply|under|below|more|cheaper|cheapest|sasta|sasti|acch?[aei]|sabse|mujhe|mere|mer[ai]|hamare|humare|chacha|mama|papa|mummy|bhai|behen|dost|unk[aei]|unko|isk[aei]|usk[aei]|ji|k|ko|ke|ki|ka|kuch|kya|batao|btao|bataiye|btaiye|dikhao|dikha|dikhana|chahiye|kitn[aei]|kar|karo|karna|krna|kaise|kaun|kauns[aei]|kons[aei]|liye|baare|bare|samjhao|fayda|fayde|farak|lagate|lagaye|lagana|use|hai|hain|hoga|honge|hota|hoti|ho|gaya|gayi|gaye|rha|rhe|rhi|raha|rahe|rahi|mein|me|se|par|pe|na|yaar|makeup kit|routine|compare|versus|vs|details|about|price of|price|cost|of|for|this|that|shades?|finish|colours?|colors?|in|and|or|the|real|products?|options?|anything|ones?|here|wala|wali|do|i|a|some)\b/giu, ' ')
+    .replace(/मुझे|मेरे|चाचा|पापा|मम्मी|भाई|बहन|जी|कुछ|दिखाओ|दिखाइए|चाहिए|बताओ|बताइए|समझाओ|कैसे|कौन|क्या|अच्छा|अच्छी|सबसे|लिए|बारे|फ़ायदे|फायदे|फ़र्क|फर्क|लगाते|लगाएं|रहा|रहे|रही|कितना|कितने|कीमत|रुपये|प्रोडक्ट|शेड|रंग|वाला|वाली|वाले|(?:^|\s)(?:का|के|की|है|हैं|में|से|तक|पर|को|होता|होती|हो|गया|गई|गये)(?=\s|$)/gu, ' '));
   const order = plain.match(/\b(first|second|third|fourth|last|pehla|pehli|dusra|dusri|teesra|teesri)\b|पहला|पहली|दूसरा|दूसरी|तीसरा|तीसरी|आखिरी/u)?.[0];
   return {
     plain, clean, term, colour, shade, finish, undertone, skin,
