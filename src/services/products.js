@@ -47,6 +47,7 @@ export async function ensureProductFields(data, session) {
 }
 
 export async function augment(products) {
+  if (!products.length) return [];
   const ids = products.map(product => product._id);
   const batches = await InventoryBatch.find({
     product: { $in: ids },

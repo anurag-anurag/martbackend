@@ -7,7 +7,9 @@ export function experienceOf(row) {
   const current=row?.customerExperience?.toObject?.() || row?.customerExperience;
   return { ...experienceDefaults,theme:row?.theme || 'system',language:row?.locale || 'en',inactivityMinutes:row?.kioskMinutes ?? 0,...current };
 }
-export const getExperience = async () => experienceOf(await StoreSettings.findOne({key:'store'}).lean());
+export const readExperienceSettings = () => StoreSettings.findOne({key:'store'})
+  .select('customerExperience theme locale kioskMinutes unitPricing').lean();
+export const getExperience = async () => experienceOf(await readExperienceSettings());
 export async function updateExperience(actor,value) {
   await transaction(async session=>{
     const fields=Object.fromEntries(Object.entries(value).map(([key,value])=>['customerExperience.'+key,value]));

@@ -153,7 +153,7 @@ async function readCatalogue(data, settings, zone, signal, filters) {
   const results = [];
   for (let page = 1; page <= (filters ? 3 : 1); page++) {
     const batch = await catalogue({ q: '', availability: 'all', mode: 'all', sort: 'featured', limit: filters ? 24 : 12, page, ...data },
-      { ...settings.experience, viewer3D: false }, zone, signal);
+      { ...settings.experience, viewer3D: false }, zone, signal, settings.unitPricing);
     results.push(...batch.items);
     if (results.length >= batch.total || !batch.items.length) break;
   }
@@ -161,7 +161,7 @@ async function readCatalogue(data, settings, zone, signal, filters) {
 }
 async function readOne(id, settings, zone) {
   if (!id) return null;
-  try { return await catalogueItem(id, settings.experience, zone); }
+  try { return await catalogueItem(id, settings.experience, zone, settings.unitPricing); }
   catch (error) { if (error.status === 404) return null; throw error; }
 }
 async function quoteCart(cart, settings, zone, canAdd) {

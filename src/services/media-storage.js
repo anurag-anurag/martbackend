@@ -59,8 +59,20 @@ function mongoStorage(directory) {
 }
 export function createMediaStore(directory,mode='disk') {
   const storage=mode==='gridfs'?mongoStorage(directory):diskStorage(directory);
+  async function serveIfPresent(res,key,{privateFile=false,revocable=false,maxAgeSeconds=604800}={}) {
+    const file=await storage.find(key);
+    if(!file)return false;
+    res.set({
+      'Content-Type':types[path.extname(key)],'Content-Length':String(file.length),
+      'Cache-Control':privateFile?'private, no-store':revocable?'no-store':`public, max-age=${maxAgeSeconds}`,
+    });
+    if(res.req.method==='HEAD')res.end();
+    else await pipeline(storage.stream(file),res);
+    return true;
+  }
   return {
     ...storage,
+    serveIfPresent,
     async materialize(key,destination) {
       const file=await storage.find(key);
       if(!file)return null;
@@ -68,15 +80,8 @@ export function createMediaStore(directory,mode='disk') {
       await pipeline(storage.stream(file),createWriteStream(destination,{flags:'wx'}));
       return destination;
     },
-    async serve(res,key,{privateFile=false,revocable=false,maxAgeSeconds=604800}={}) {
-      const file=await storage.find(key);
-      if(!file)return res.sendStatus(404);
-      res.set({
-        'Content-Type':types[path.extname(key)],'Content-Length':String(file.length),
-        'Cache-Control':privateFile?'private, no-store':revocable?'no-store':`public, max-age=${maxAgeSeconds}`,
-      });
-      if(res.req.method==='HEAD')return res.end();
-      await pipeline(storage.stream(file),res);
+    async serve(res,key,options) {
+      if(!await serveIfPresent(res,key,options))res.sendStatus(404);
     },
   };
 }

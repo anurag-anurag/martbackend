@@ -5,27 +5,27 @@ import { parse } from 'csv-parse/sync';
 import { GenerationJob } from '../models/generation-job.js';
 import { Customer, InventoryBatch, InventoryMovement, Notification, Product, Purchase, Sale } from '../models.js';
 import { audit, transaction } from '../db.js';
-import { escapeRegex, requireThat, sellableFilter } from '../domain.js';
+import { escapeRegex, requireThat } from '../domain.js';
 import * as v from '../validation.js';
 import { maybeQueueModel } from '../services/generation-queue.js';
 import { notify,stockAlerts } from '../notifications.js';
 import { activeProductFields, fields, querySchema, ensureProductFields, augment, saveProduct } from '../services/products.js';
 import { allocateNextSku, ensureSkuCounter, previewNextSku, syncSkuCounterFor } from '../services/sku.js';
 import { writeCSV } from '../utils/csv.js';
-import { catalogue,catalogueItem } from '../services/catalogue-view.js';
+import { catalogue,catalogueItem,pageWithAvailability } from '../services/catalogue-view.js';
 
 export const searchCatalogue=async (req,res)=>{
   const controller=new AbortController();
   const closed=()=>controller.abort();
   res.once('close',closed);
   try {
-    const result=await catalogue(v.validate(querySchema,req.query),req.experience,req.app.get('zone'),controller.signal);
+    const result=await catalogue(v.validate(querySchema,req.query),req.experience,req.app.get('zone'),controller.signal,req.unitPolicy);
     if(!controller.signal.aborted)res.json(result);
   } catch(error) {
     if(!controller.signal.aborted)throw error;
   } finally {res.removeListener('close',closed);}
 };
-export const getCatalogueProduct=async (req,res)=>res.json(await catalogueItem(v.validate(v.id,req.params.id),req.experience,req.app.get('zone')));
+export const getCatalogueProduct=async (req,res)=>res.json(await catalogueItem(v.validate(v.id,req.params.id),req.experience,req.app.get('zone'),req.unitPolicy));
 
 export const listProducts = async (req, res) => {
   const data = v.validate(querySchema, req.query);
@@ -35,40 +35,17 @@ export const listProducts = async (req, res) => {
   if (req.query.status === 'active') filter.status = 'active';
   const visible = req.user.role === 'Cashier' ? activeProductFields : undefined;
   if (data.availability === 'in' || data.availability === 'out') {
-    const pipeline = [
-      { $match: filter },
-      {
-        $lookup: {
-          from: InventoryBatch.collection.name,
-          localField: '_id',
-          foreignField: 'product',
-          pipeline: [
-            { $match: { quantity: { $gt: 0 }, ...sellableFilter() } },
-            { $project: { quantity: 1 } },
-          ],
-          as: '_sellableBatches',
-        },
-      },
-      { $set: { _available: { $sum: '$_sellableBatches.quantity' } } },
-      { $match: data.availability === 'in' ? { _available: { $gt: 0 } } : { _available: { $lte: 0 } } },
-    ];
-    const projectStage = visible
-      ? { $project: Object.fromEntries(visible.split(' ').map(field => [field, 1])) }
-      : { $project: { _sellableBatches: 0, _available: 0 } };
-    const [countResult, rows] = await Promise.all([
-      Product.aggregate([...pipeline, { $count: 'total' }]),
-      Product.aggregate([
-        ...pipeline,
-        { $sort: { name: 1, _id: 1 } },
-        { $skip: (data.page - 1) * data.limit },
-        { $limit: data.limit },
-        projectStage,
-      ]),
-    ]);
-    return res.json({ items: await augment(rows), total: countResult[0]?.total || 0 });
+    const {ids,total} = await pageWithAvailability([{ $match: filter }],{ name: 1, _id: 1 },
+      {out:data.availability==='in'?0:1,page:data.page,limit:data.limit});
+    const rows = ids.length ? await Product.find({ ...filter, _id: { $in: ids } }).select(visible).lean() : [];
+    const byId = new Map(rows.map(row => [String(row._id), row]));
+    return res.json({ items: await augment(ids.map(id => byId.get(String(id))).filter(Boolean)), total });
   }
-  const rows = await Product.find(filter).select(visible).sort({ name: 1, _id: 1 }).skip((data.page - 1) * data.limit).limit(data.limit).lean();
-  res.json({ items: await augment(rows), total: await Product.countDocuments(filter) });
+  const [rows,total] = await Promise.all([
+    Product.find(filter).select(visible).sort({ name: 1, _id: 1 }).skip((data.page - 1) * data.limit).limit(data.limit).lean(),
+    Product.countDocuments(filter),
+  ]);
+  res.json({ items: await augment(rows), total });
 };
 
 export const getProduct = async (req,res) => {

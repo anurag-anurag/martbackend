@@ -67,12 +67,12 @@ export function createApp(config) {
       if(media.kind==='disk'){
         if(!variantMatch||await media.find(file))return next();
       }else{
-        if(await media.find(file))return media.serve(res,file);
+        if(await media.serveIfPresent(res,file))return;
         if(!variantMatch)return res.sendStatus(404);
       }
       const candidates=variantMatch[2]==='320'?[`${variantMatch[1]}-small.webp`,`${variantMatch[1]}-display.webp`]:[`${variantMatch[1]}-display.webp`];
       for(const fallbackKey of candidates){
-        if(await media.find(fallbackKey))return media.serve(res,fallbackKey,{maxAgeSeconds:300});
+        if(await media.serveIfPresent(res,fallbackKey,{maxAgeSeconds:300}))return;
       }
       return res.sendStatus(404);
     }

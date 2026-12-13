@@ -19,7 +19,8 @@ import { getConfig } from '../src/config.js';
 import { attachLive } from '../src/live.js';
 import { hashPassword } from '../src/auth.js';
 import { createFirstOwner,runOwnerPrompt } from '../src/services/owner-setup.js';
-import { AuditLog,Counter,Customer,InventoryMovement,Payment,Product,Sale,ShoppingRequest,StoreSettings,User } from '../src/models.js';
+import { AuditLog,Counter,Customer,InventoryBatch,InventoryMovement,Payment,Product,Sale,ShoppingRequest,StoreSettings,User } from '../src/models.js';
+import { publicCategories } from '../src/services/categories.js';
 import { ensureSkuCounter,previewNextSku } from '../src/services/sku.js';
 
 const base = new URL(process.env.MONGO_TEST_URI || 'mongodb://127.0.0.1:27017/?replicaSet=rs0');
@@ -997,6 +998,82 @@ test('automatic sequential SGS SKU generation, concurrency, immutability, CSV im
 
     const scanned = (await cashierClient.get('/api/v1/admin/products/scan/SGS-999').expect(200)).body;
     assert.equal(scanned._id, sku999._id);
+});
+
+test('catalogue stock probes preserve page totals, pack stock and fresh settings', async () => {
+  const owner = supertest.agent(server);
+  await owner.post('/api/v1/auth/login').send({...credentials,portal:'staff'}).expect(200);
+  const current = await StoreSettings.findOne({key:'store'}).lean();
+  const api = '/api/v1';
+  const category = (await owner.post(api+'/admin/categories').send({name:'Stock Probe Fixture',slug:'stock-probe-fixture'}).expect(201)).body;
+  const base = {category:category._id,unit:'piece',pricingMode:'selling',price:1300,mrp:2000,purchasePrice:600,inOffer:true};
+  const [empty,stocked,expired] = await Product.create([
+    {...base,sku:'PROBE-EMPTY',name:'Probe Citrus A'},
+    {...base,sku:'PROBE-STOCKED',name:'Probe Citrus B',sealedPackTracking:true,multiUnitEnabled:true,
+      sellingUnits:[{key:'pack',name:'Pack',conversion:4000,price:4600}],variants:[{key:'red',name:'Red',color:'#ff0000'}]},
+    {...base,sku:'PROBE-EXPIRED',name:'Probe Citrus C'},
+  ]);
+  await InventoryBatch.create([
+    {product:stocked.id,variant:'red',code:'PROBE-LIVE',quantity:9500,packs:[{unitKey:'pack',count:2}]},
+    {product:expired.id,code:'PROBE-EXPIRED',quantity:3000,expiresAt:new Date('2020-01-01')},
+  ]);
+  const list = (suffix='') => request.get(api+'/catalog/products?category='+category._id+'&sort=name'+suffix).expect(200);
+  const detail = api+'/catalog/products/'+stocked.id;
+  const setPolicy = (stockDisplay, prices=true) => owner.put(api+'/admin/customer-experience')
+    .send({...experienceDefaults,stockDisplay,prices}).expect(200);
+  try {
+    await setPolicy('last');
+    const page = (await list('&limit=1')).body;
+    assert.equal(page.total,3);
+    assert.deepEqual(page.items.map(row=>row._id),[stocked.id]);
+    const row=page.items[0];
+    assert.deepEqual(row.stock,{red:9500});
+    assert.deepEqual(row.packStock,{red:{loose:1500,packs:{pack:2}}});
+    assert.deepEqual((await request.get(detail).expect(200)).body,row);
+    assert.deepEqual((await list('&limit=1&page=2')).body.items.map(row=>row._id),[empty.id]);
+    assert.deepEqual((await list('&q=Probe%20Citrus&availability=out')).body.items.map(row=>row._id),[empty.id,expired.id]);
+    assert.deepEqual((await list('&mode=offers&min=1300&max=1300')).body.items.map(row=>row._id),[stocked.id,empty.id,expired.id]);
+
+    const staffPath=api+'/admin/products?q=Probe%20Citrus&availability=in';
+    await request.get(staffPath).expect(401);
+    const staff=(await cashierClient.get(staffPath).expect(200)).body;
+    assert.equal(staff.total,1);
+    assert.equal(staff.items[0]._id,stocked.id);
+    assert.equal(Object.hasOwn(staff.items[0],'purchasePrice'),false);
+
+    await setPolicy('show');
+    assert.deepEqual((await list('&limit=1')).body.items.map(product=>product._id),[empty.id]);
+    await setPolicy('hide',false);
+    const hidden=(await request.get(detail).expect(200)).body;
+    assert.equal(Object.hasOwn(hidden,'price'),false);
+    assert.equal(Object.hasOwn(hidden,'pricing'),false);
+    assert.equal((await list('&availability=out')).body.total,0);
+    await request.get(api+'/catalog/products/'+expired.id).expect(404);
+    await InventoryBatch.updateOne({product:stocked.id},{quantity:0});
+    await request.get(detail).expect(404);
+    assert.equal((await list()).body.total,0);
+
+    let categoryReads=0;
+    mongoose.set('debug',(collection,method)=>{
+      if(collection==='categories'&&method==='find') categoryReads++;
+    });
+    try {
+      const results=await Promise.all(Array.from({length:8},()=>publicCategories()));
+      assert.ok(results.every(rows=>rows.some(item=>String(item._id)===category._id)));
+      assert.equal(categoryReads,1);
+    } finally {
+      mongoose.set('debug',false);
+    }
+    await owner.delete(api+'/admin/categories/'+category._id).send({}).expect(204);
+    const categories=(await request.get(api+'/catalog/categories').expect(200)).body;
+    assert.equal(categories.some(item=>item._id===category._id),false);
+  } finally {
+    if(current.customerExperience) {
+      await StoreSettings.updateOne({key:'store'},{$set:{customerExperience:current.customerExperience}});
+    } else {
+      await StoreSettings.updateOne({key:'store'},{$unset:{customerExperience:1}});
+    }
+  }
 });
 
 test('multi-unit selling, pack conversion, sealed packs, quantity rules, POS scan, checkout, and refunds', async () => {

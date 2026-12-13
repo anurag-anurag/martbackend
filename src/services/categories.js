@@ -2,14 +2,26 @@ import { Category, Product } from '../models.js';
 import { audit, transaction } from '../db.js';
 import { equalId, requireThat } from '../domain.js';
 
-export async function publicCategories() {
+let pendingCategories;
+
+async function loadPublicCategories() {
   const categories = await Category.find({ active: true }).sort({ sort: 1, name: 1 }).lean();
   const top = new Set(categories.filter(category => !category.parent).map(category => String(category._id)));
   return categories.filter(category => !category.parent || top.has(String(category.parent)));
 }
 
+export function publicCategories() {
+  if (!pendingCategories) {
+    const read = loadPublicCategories().finally(() => {
+      if (pendingCategories === read) pendingCategories = undefined;
+    });
+    pendingCategories = read;
+  }
+  return pendingCategories;
+}
+
 export async function saveCategory(data,key,actor) {
-  return transaction(async session => {
+  const saved = await transaction(async session => {
     let row = key ? await Category.findById(key).session(session) : new Category();
     requireThat(row, 404, 'Category not found.');
     if (data.parent) {
@@ -24,7 +36,8 @@ export async function saveCategory(data,key,actor) {
     await audit(actor, key ? 'update' : 'create', 'category', row.id, {}, session);
     return row;
   });
-
+  pendingCategories = undefined;
+  return saved;
 }
 
 export async function deactivateCategory(id,actor) {
@@ -35,4 +48,5 @@ export async function deactivateCategory(id,actor) {
     await row.save({session});
     await audit(actor,'archive','category',row.id,{},session);
   });
+  pendingCategories = undefined;
 }

@@ -45,10 +45,10 @@ export async function productVideoReply(intent, input, { settings, zone, config,
   const id = focused || !intent.search ? selected?.id || input.product || input.memory?.selected : input.product;
   let product;
   if (id) {
-    try { product = await catalogueItem(id, policy, zone); }
+    try { product = await catalogueItem(id, policy, zone, settings.unitPricing); }
     catch (error) { if (error.status !== 404) throw error; }
   } else if (intent.search) {
-    const result = await catalogue({ q: intent.search, availability: 'all', sort: 'featured', mode: 'all', limit: 6, page: 1 }, policy, zone, signal);
+    const result = await catalogue({ q: intent.search, availability: 'all', sort: 'featured', mode: 'all', limit: 6, page: 1 }, policy, zone, signal, settings.unitPricing);
     product = result.items.find(item => [item.name, item.nameHi].some(name => norm(name) === intent.search))
       || (result.total === 1 ? result.items[0] : undefined);
   }

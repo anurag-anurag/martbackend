@@ -9,13 +9,20 @@ import { activeProductFields,sorts } from './products.js';
 import { storeSettings, unitPolicyOf } from './settings.js';
 
 const fields=Object.fromEntries(activeProductFields.split(' ').map(key=>[key,1]));
-function availabilityStages() {
+const sellableStock=()=>({quantity:{$gt:0},...sellableFilter()});
+function batchLookup() {
+  return {from:InventoryBatch.collection.name,localField:'_id',foreignField:'product',
+    pipeline:[{$match:sellableStock()}]};
+}
+function stockProbeStages(lookup) {
   return [
-    {$lookup:{from:InventoryBatch.collection.name,localField:'_id',foreignField:'product',
-      pipeline:[{$match:{quantity:{$gt:0},...sellableFilter()}},{$project:{variant:1,quantity:1,packs:1}}],as:'batches'}},
-    {$set:{available:{$sum:'$batches.quantity'}}},
-    {$set:{out:{$cond:[{$gt:['$available',0]},0,1]}}},
+    {$lookup:{...lookup,pipeline:[...lookup.pipeline,{$limit:1},{$project:{_id:1}}],as:'stockMatch'}},
+    {$set:{out:{$cond:[{$gt:[{$size:'$stockMatch'},0]},0,1]}}},
+    {$unset:'stockMatch'},
   ];
+}
+function batchDetails(lookup) {
+  return {$lookup:{...lookup,pipeline:[...lookup.pipeline,{$project:{variant:1,quantity:1,packs:1}}],as:'batches'}};
 }
 function exposed(product,policy,unitPolicy,day,processing) {
   const {batches,...row}=product;
@@ -76,31 +83,91 @@ function categoryFilter(data,categories) {
   };
 }
 function stockFilter(policy,availability) {
-  if(availability==='in' || policy.stockDisplay==='hide') {
-    return {available:availability==='out' ? {$lt:0} : {$gt:0}};
-  }
-  return availability==='out'?{available:0}:{};
+  if(availability==='in')return {out:0};
+  if(policy.stockDisplay==='hide')return {out:availability==='out'?-1:0};
+  return availability==='out'?{out:1}:{};
 }
-const searchFields=Object.fromEntries('name nameHi brand sku scanCodes barcode tags searchKeywords category subcategory description out'.split(' ').map(field=>[field,1]));
-async function rankedPage({base,stock,sort,categories,data,policy,signal}) {
+const searchFields=Object.fromEntries('name nameHi brand sku scanCodes barcode tags searchKeywords category subcategory description'.split(' ').map(field=>[field,1]));
+async function stockedProductIds(rows,batchMatch,options={}) {
+  const groups=await InventoryBatch.aggregate([
+    {$match:{...batchMatch,product:{$in:rows.map(row=>row._id)}}},
+    {$group:{_id:'$product'}},
+  ]).option(options);
+  return new Set(groups.map(row=>String(row._id)));
+}
+
+export async function pageWithAvailability(base,sort,{out,page,limit,batchMatch=sellableStock(),signal}) {
+  const batchSize=256;
+  const cursor=Product.aggregate([...base,{$sort:sort},{$project:{_id:1}}]).cursor({batchSize});
+  const skip=(page-1)*limit;
+  const ids=[], batch=[];
+  let total=0;
+  async function collect() {
+    if(!batch.length)return;
+    signal?.throwIfAborted();
+    const stocked=await stockedProductIds(batch,batchMatch);
+    for(const row of batch) {
+      if(stocked.has(String(row._id))!==(out===0))continue;
+      if(total>=skip&&ids.length<limit)ids.push(row._id);
+      total++;
+    }
+    batch.length=0;
+  }
+  try {
+    for await (const row of cursor) {
+      signal?.throwIfAborted();
+      batch.push(row);
+      if(batch.length===batchSize)await collect();
+    }
+    await collect();
+  } finally {await cursor.close();}
+  return {ids,total};
+}
+
+async function productsInOrder(ids,pipeline,options={}) {
+  if(!ids.length)return [];
+  const documents=await Product.aggregate([{$match:{_id:{$in:ids}}},...pipeline]).option(options);
+  const byId=new Map(documents.map(row=>[String(row._id),row]));
+  return ids.map(id=>byId.get(String(id))).filter(Boolean);
+}
+
+async function rankedPage({base,lookup,details,sort,categories,data,policy,stockMatch,signal}) {
   const rank=createCatalogueRanker(data.q,categories);
   const skip=(data.page-1)*data.limit;
   const buckets=Array.from({length:14},()=>({total:0,rows:[]}));
-  const needsStock=policy.stockDisplay!=='show'||data.availability!=='all';
-  // Filter visibility, prices and the requested stock policy before scoring. Stream only fields used by search.
-  const cursor=Product.aggregate([...base,...(needsStock?stock:[]),{$sort:sort},{$project:searchFields}])
+  const needsStock=policy.stockDisplay==='last'||stockMatch.out!==undefined;
+  // Relevance is independent of stock. Only look up batches for products that match the query.
+  const cursor=Product.aggregate([...base,{$sort:sort},{$project:searchFields}])
     .option({maxTimeMS:7000}).cursor({batchSize:128});
   const deadline=Date.now()+8500;
+  const matches=[];
+  function collect(row,score,out) {
+    if(stockMatch.out!==undefined&&stockMatch.out!==out)return;
+    const bucket=buckets[score+(policy.stockDisplay==='last'&&out?7:0)];
+    bucket.total++;
+    if(bucket.rows.length<skip+data.limit)bucket.rows.push({_id:row._id,score});
+  }
+  async function collectWithStock() {
+    if(!matches.length)return;
+    signal?.throwIfAborted();
+    requireThat(Date.now()<deadline,503,'Search is temporarily busy. Try again or browse by category.');
+    const stocked=await stockedProductIds(matches,lookup.pipeline[0].$match,{maxTimeMS:Math.max(1,deadline-Date.now())});
+    for(const row of matches)collect(row,row.score,stocked.has(String(row._id))?0:1);
+    matches.length=0;
+  }
   try {
     for await (const row of cursor){
       signal?.throwIfAborted();
       requireThat(Date.now()<=deadline,503,'Search is temporarily busy. Try again or browse by category.');
       const score=rank(row);
       if(!Number.isFinite(score))continue;
-      const bucket=buckets[score+(policy.stockDisplay==='last'&&row.out?7:0)];
-      bucket.total++;
-      if(bucket.rows.length<skip+data.limit)bucket.rows.push({_id:row._id,score});
+      if(!needsStock)collect(row,score,0);
+      else {
+        matches.push({_id:row._id,score});
+        if(matches.length===128)await collectWithStock();
+      }
     }
+    await collectWithStock();
   } catch(error) {
     if(error.code===50)requireThat(false,503,'Search is temporarily busy. Try again or browse by category.');
     throw error;
@@ -109,12 +176,12 @@ async function rankedPage({base,stock,sort,categories,data,policy,signal}) {
   const selection=buckets.flatMap(bucket=>bucket.rows).slice(skip,skip+data.limit);
   if(!selection.length)return {items:[],total};
   const ids=selection.map(row=>row._id);
-  const documents=await Product.aggregate([{$match:{_id:{$in:ids}}},...base,...stock]).option({maxTimeMS:3500});
-  const byId=new Map(documents.map(row=>[String(row._id),row]));
-  const items=ids.map(id=>byId.get(String(id))).filter(Boolean);
+  const items=await productsInOrder(ids,[...base,details,
+    ...(stockMatch.out!==undefined?[{$match:{'batches.0':{$exists:stockMatch.out===0}}}]:[]),
+  ],{maxTimeMS:3500});
   return {items,total,suggestion:data.page===1&&selection[0].score===4?items[0]?.name:undefined};
 }
-export async function catalogue(data,policy,zone,signal) {
+export async function catalogue(data,policy,zone,signal,unitPolicy) {
   const day=retailDay(new Date(),zone);
   requireThat(policy.prices || (data.min===undefined && data.max===undefined && !data.sort.startsWith('price-') && data.sort!=='discount-desc' && data.mode!=='offers'),400,'Prices are hidden in the showroom.');
   const categories=await publicCategories();
@@ -127,7 +194,8 @@ export async function catalogue(data,policy,zone,signal) {
   if(data.mode==='trending')filter.sold={$gt:0};
   const key=data.sort==='featured' && data.mode==='trending'?'trending':data.sort;
   const order=key==='price-asc'?{effective:1}:key==='price-desc'?{effective:-1}:key==='discount-desc'?{offerPercent:-1}:sorts[key];
-  const sort={...(policy.stockDisplay==='last'&&{out:1}),...order,_id:1};
+  const productSort={...order,_id:1};
+  const sort={...(policy.stockDisplay==='last'&&{out:1}),...productSort};
   const mrp={$ifNull:['$mrp',0]};
   const within={$and:[
     {$or:[{$eq:[{$ifNull:['$offerStart','']},'']},{$lte:['$offerStart',day]}]},
@@ -136,8 +204,12 @@ export async function catalogue(data,policy,zone,signal) {
   const effective={$cond:[{$eq:['$pricingMode','selling']},{$cond:[{$or:[within,{$lte:[mrp,0]}]},'$price',mrp]},
     {$subtract:['$price',{$floor:{$add:[.5,{$divide:[{$multiply:['$price',{$ifNull:['$discount',0]}]},10000]}]}}]}]};
   const priceFilter={...(data.min!==undefined&&{$gte:data.min}),...(data.max!==undefined&&{$lte:data.max})};
-  const priceStages=[{$set:{effective}},{$set:{offerPercent:{$cond:[{$gt:[mrp,'$effective']},{$divide:[{$subtract:[mrp,'$effective']},mrp]},0]}}}];
+  const needsPrice=key.startsWith('price-')||key==='discount-desc'||data.mode==='offers'||Object.keys(priceFilter).length;
+  const priceStages=needsPrice?[{$set:{effective}}]:[];
   if(Object.keys(priceFilter).length)priceStages.push({$match:{effective:priceFilter}});
+  if(key==='discount-desc'||data.mode==='offers')priceStages.push({$set:{
+    offerPercent:{$cond:[{$gt:[mrp,'$effective']},{$divide:[{$subtract:[mrp,'$effective']},mrp]},0]},
+  }});
   if(data.mode==='offers')priceStages.push({$match:{
     $and:[
       {$or:[
@@ -154,27 +226,53 @@ export async function catalogue(data,policy,zone,signal) {
     ],
   }});
   const base=[{$match:filter},{$project:fields},...priceStages];
-  const stock=[...availabilityStages(),{$match:stockFilter(policy,data.availability)}];
+  const lookup=batchLookup();
+  const stockMatch=stockFilter(policy,data.availability);
+  const details=batchDetails(lookup);
   const skip=(data.page-1)*data.limit;
-  const unitPolicy=unitPolicyOf(await storeSettings());
+  unitPolicy??=unitPolicyOf(await storeSettings());
   if(normalizeSearch(data.q)){
-    const {items,total,suggestion}=await rankedPage({base,stock,sort,categories,data,policy,signal});
+    const {items,total,suggestion}=await rankedPage({base,lookup,details,sort:productSort,categories,data,policy,stockMatch,signal});
     const processing=await processingModels(items,policy);
     return {items:items.map(row=>exposed(row,policy,unitPolicy,day,processing)),total,page:data.page,...(suggestion&&{suggestion})};
   }
-  const [page]=await Product.aggregate([
-    ...base,...stock,
-    {$facet:{items:[{$sort:sort},{$skip:skip},{$limit:data.limit}],total:[{$count:'count'}]}},
+  if(stockMatch.out!==undefined) {
+    if(stockMatch.out<0)return {items:[],total:0,page:data.page};
+    const {ids,total}=await pageWithAvailability(base,productSort,{
+      out:stockMatch.out,page:data.page,limit:data.limit,batchMatch:lookup.pipeline[0].$match,signal,
+    });
+    const items=await productsInOrder(ids,[...base,details,{$match:{'batches.0':{$exists:stockMatch.out===0}}}]);
+    const processing=await processingModels(items,policy);
+    return {items:items.map(row=>exposed(row,policy,unitPolicy,day,processing)),total,page:data.page};
+  }
+  const fillStockFirst=data.page===1&&policy.stockDisplay==='last'&&data.availability==='all';
+  const [page]=await Product.aggregate(fillStockFirst?[
+    ...base,
+    {$facet:{
+      // Sorting and counting are independent of stock. Stop stock probes as soon as the first page fills.
+      items:[{$sort:productSort},...stockProbeStages(lookup),{$match:{out:0}},{$limit:data.limit},details],
+      total:[{$count:'count'}],
+    }},
+  ]:[
+    ...base,...(policy.stockDisplay==='last'?stockProbeStages(lookup):[]),
+    {$facet:{items:[{$sort:sort},{$skip:skip},{$limit:data.limit},details],total:[{$count:'count'}]}},
   ]);
   const items=page.items,total=page.total[0]?.count||0;
+  const missing=Math.min(total,data.limit)-items.length;
+  if(fillStockFirst&&missing>0)items.push(...await Product.aggregate([
+    {$match:{_id:{$nin:items.map(row=>row._id)}}},...base,
+    {$sort:productSort},...stockProbeStages(lookup),{$match:{out:1}},{$limit:missing},details,
+  ]));
   const processing=await processingModels(items,policy);
   return {items:items.map(row=>exposed(row,policy,unitPolicy,day,processing)),total,page:data.page};
 }
-export async function catalogueItem(id,policy,zone) {
+export async function catalogueItem(id,policy,zone,unitPolicy) {
   const day=retailDay(new Date(),zone);
-  const unitPolicy=unitPolicyOf(await storeSettings());
+  unitPolicy??=unitPolicyOf(await storeSettings());
   const filter=categoryFilter({},await publicCategories());
-  const [row]=await Product.aggregate([{$match:{...filter,_id:new mongoose.Types.ObjectId(id)}},{$project:fields},...availabilityStages(),{$match:stockFilter(policy,'all')}]);
+  const [row]=await Product.aggregate([{$match:{...filter,_id:new mongoose.Types.ObjectId(id)}},{$project:fields},batchDetails(batchLookup()),
+    ...(policy.stockDisplay==='hide'?[{$match:{'batches.0':{$exists:true}}}]:[]),
+  ]);
   requireThat(row,404,'Product not found.');
   return exposed(row,policy,unitPolicy,day,await processingModels([row],policy));
 }
