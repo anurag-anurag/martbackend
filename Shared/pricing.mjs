@@ -591,3 +591,81 @@ export function offerHint(product, sellUnitKey = '', currentSellQty = 1000, avai
   }
   return bestHint;
 }
+
+export function normalizeVariantSnapshot(variant, product) {
+  if (!variant && !product) return null;
+  const src = typeof variant === 'string'
+    ? (product?.variants || []).find(v => v.key === variant)
+    : variant;
+  if (!src) return null;
+  return {
+    variant: src.key || src.variant || '',
+    variantSku: src.sku || src.variantSku || '',
+    variantName: src.name || src.variantName || '',
+    variantType: src.variantType || product?.variantType || '',
+    variantShadeNumber: src.shadeNumber || src.variantShadeNumber || '',
+    variantColor: src.color || src.variantColor || '',
+    variantFinish: src.finish || src.variantFinish || '',
+    variantSize: src.size || src.variantSize || '',
+    variantAttributes: Array.isArray(src.attributes || src.variantAttributes)
+      ? (src.attributes || src.variantAttributes)
+        .filter(a => a?.name && a?.value)
+        .map(a => ({ name: String(a.name).trim(), value: String(a.value).trim() }))
+      : [],
+    variantImage: src.images?.[0] || src.variantImage || product?.images?.[0] || '',
+  };
+}
+
+export function formatVariantDetails(item, { locale = 'en', includeSku = true, includeColor = false } = {}) {
+  if (!item) return { headline: '', details: [], summary: '', color: '', sku: '' };
+  const rawName = String(item.variantName || (typeof item.name === 'string' && !item.product ? item.name : '') || item.variant || '').trim();
+  const rawType = String(item.variantType || '').trim();
+  const shadeNo = String(item.variantShadeNumber || item.shadeNumber || '').trim();
+  const finish = String(item.variantFinish || item.finish || '').trim();
+  const size = String(item.variantSize || item.size || '').trim();
+  const color = String(item.variantColor || item.color || '').trim();
+  const sku = String(item.variantSku || (!item.product && item.variant ? item.sku : '') || '').trim();
+  const attrs = Array.isArray(item.variantAttributes || item.attributes)
+    ? (item.variantAttributes || item.attributes).filter(a => a?.name && a?.value)
+    : [];
+
+  const typeText = rawType ? variantTypeLabel({ variantType: rawType }, locale) : '';
+  const nameHasShade = shadeNo && rawName.toLowerCase().includes(shadeNo.toLowerCase());
+  const numberedName = rawName
+    ? (shadeNo && !nameHasShade ? `#${shadeNo} ${rawName}` : rawName)
+    : (shadeNo ? `#${shadeNo}` : '');
+  const headline = numberedName
+    ? (typeText && typeText.toLowerCase() !== 'variant' ? `${typeText}: ${numberedName}` : numberedName)
+    : '';
+
+  const details = [];
+  const lowerCombined = `${rawName} ${headline}`.toLowerCase();
+  const lowerName = rawName.toLowerCase();
+  for (const attr of attrs) {
+    const pair = `${attr.name}: ${attr.value}`;
+    const attrValLower = String(attr.value).toLowerCase();
+    if (attrs.length > 1 || (lowerName !== attrValLower && !lowerCombined.includes(pair.toLowerCase()))) {
+      details.push(pair);
+    }
+  }
+  if (finish && !lowerCombined.includes(finish.toLowerCase())) {
+    details.push(`${locale === 'hi' ? 'फिनिश' : 'Finish'}: ${finish}`);
+  }
+  if (size && !lowerCombined.includes(size.toLowerCase())) {
+    details.push(`${locale === 'hi' ? 'आकार' : 'Size'}: ${size}`);
+  }
+  if (includeColor && color) {
+    details.push(`${locale === 'hi' ? 'रंग' : 'Color'}: ${color.toUpperCase()}`);
+  }
+  if (includeSku && sku) {
+    details.push(`SKU ${sku}`);
+  }
+
+  return {
+    headline,
+    details,
+    summary: [headline, ...details].filter(Boolean).join(' · '),
+    color,
+    sku,
+  };
+}

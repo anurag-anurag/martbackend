@@ -60,6 +60,12 @@ export function createApp(config) {
     } },
   }));
   app.get('/uploads/:file',async(req,res,next)=>{
+    const requestOrigin = req.get('origin');
+    if (requestOrigin && config.origins.includes(requestOrigin)) {
+      res.setHeader('Access-Control-Allow-Origin', requestOrigin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    }
     const file=req.params.file;
     if(!file.startsWith('generated-')){
       if(!isPublicUpload(file))return res.sendStatus(404);

@@ -1,5 +1,6 @@
 import PDFDocument from "pdfkit";
 import { readFileSync } from "node:fs";
+import { formatVariantDetails } from "../../Shared/pricing.mjs";
 
 const amount = (value, currency = "INR") =>
   currency +
@@ -173,8 +174,9 @@ export async function renderShoppingSummary(res,request,store,name,_qr,zone) {
   lineTable(document,request.items.map(item=>{
     const qtyUnits=Math.max(1,(item.sellQuantity??item.quantity)/1000);
     const mrpUnit=item.originalUnit||(item.discount>0?item.unitPrice+Math.round(item.discount/qtyUnits):item.unitPrice);
+    const vInfo=formatVariantDetails(item,{includeSku:true,includeColor:true});
     return {
-      name:[item.name,item.variantName||item.variant].filter(Boolean).join(' — '),
+      name:[item.name,vInfo.headline||item.variantName||item.variant].filter(Boolean).join(' — '),
       quantity:item.sellUnit&&item.sellUnitName&&item.conversion&&item.conversion!==1000
         ?`${(item.sellQuantity??item.quantity)/1000} ${item.sellUnitName} (${item.quantity/1000})`
         :item.quantity/1000,
@@ -182,7 +184,7 @@ export async function renderShoppingSummary(res,request,store,name,_qr,zone) {
       unitPrice:format(item.unitPrice),
       discount:item.discount>0?format(item.discount):'—',
       amount:format(item.total),
-      notes:item.appliedOffer||undefined,
+      notes:[...vInfo.details,item.appliedOffer,mrpUnit>item.unitPrice&&('MRP '+format(mrpUnit)+' -> Rate '+format(item.unitPrice)),item.discount>0&&'Saved '+format(item.discount)].filter(Boolean).join(' | ')||undefined,
     };
   }));
   const summaryDiscount=Math.max(request.totalSavings||0,request.items.reduce((sum,item)=>sum+(item.discount||0),0));
@@ -220,9 +222,11 @@ export function writeInvoiceTo(stream,sale,payments,zone,{customerView=false}={}
     const displayQty=hasPack
       ?`${(item.sellQuantity??item.quantity)/1000} ${item.sellUnitName} (${item.quantity/1000} ${item.unit||''})`
       :item.quantity/1000+(item.unit?' '+item.unit:'');
-    return {name:[item.name,item.variantName||item.variant].filter(Boolean).join(' — '),quantity:displayQty,
+    const vInfo=formatVariantDetails(item,{includeSku:true,includeColor:true});
+    const skuNote=vInfo.details.some(part=>part.startsWith('SKU '))?null:(item.variantSku||item.sku)&&('SKU '+(item.variantSku||item.sku));
+    return {name:[item.name,vInfo.headline||item.variantName||item.variant].filter(Boolean).join(' — '),quantity:displayQty,
       mrp:format(mrpUnit),unitPrice:format(unit),discount:savings>0?format(savings):'—',amount:format(item.net+item.tax),
-      notes:[(item.variantSku||item.sku)&&'SKU '+(item.variantSku||item.sku),item.appliedOffer,mrpUnit>unit&&('MRP '+format(mrpUnit)+' -> Rate '+format(unit)),savings>0&&'Saved '+format(savings),
+      notes:[...vInfo.details,skuNote,item.appliedOffer,mrpUnit>unit&&('MRP '+format(mrpUnit)+' -> Rate '+format(unit)),savings>0&&'Saved '+format(savings),
         sale.invoice.taxEnabled&&'GST '+format(item.tax)].filter(Boolean).join(' | ')};
   }));
   const discount=sale.items.reduce((sum,item)=>sum+Math.max(item.customerSavings||0,item.discount||0),0);

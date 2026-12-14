@@ -1,5 +1,5 @@
 import { indianMobile } from '../../Shared/shopping.mjs';
-import { effectiveStockVariant, priceLine, requiresVariantSelection, retailDay, variantTypeLabel } from '../../Shared/pricing.mjs';
+import { effectiveStockVariant, normalizeVariantSnapshot, priceLine, requiresVariantSelection, retailDay, variantTypeLabel } from '../../Shared/pricing.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import QRCode from 'qrcode';
 import { Customer,Product, ShoppingRequest,StoreSettings } from '../models.js';
@@ -60,10 +60,18 @@ export async function quoteItems(items,taxEnabled,{session,zone,policy}={}) {
     }else if(valid&&quoted?.conversion&&quoted.conversion!==1000){
       available=Math.floor((baseAvailable*1000)/quoted.conversion);
     }
+    const variantSnap=normalizeVariantSnapshot(variant,product);
     return {...item,...quoted,sellUnit:quoted?.sellUnit??sellUnit,sellUnitName:quoted?.sellUnitName,sellQuantity:quoted?.sellQuantity??sellQuantity,
       quantity:quoted?.baseQuantity??item.quantity,product:String(item.product),name:product?.name || item.name || 'Unavailable product',
-      variantSku:variant?.sku||item.variantSku||'',variantName:variant?.name||item.variantName||'',
-      variantImage:variant?.images?.[0]||product?.images?.[0]||item.variantImage||'',
+      variantSku:variantSnap?.variantSku||item.variantSku||'',
+      variantName:variantSnap?.variantName||item.variantName||'',
+      variantType:variantSnap?.variantType||item.variantType||'',
+      variantShadeNumber:variantSnap?.variantShadeNumber||item.variantShadeNumber||'',
+      variantColor:variantSnap?.variantColor||item.variantColor||'',
+      variantFinish:variantSnap?.variantFinish||item.variantFinish||'',
+      variantSize:variantSnap?.variantSize||item.variantSize||'',
+      variantAttributes:variantSnap?.variantAttributes?.length?variantSnap.variantAttributes:(item.variantAttributes||[]),
+      variantImage:variantSnap?.variantImage||product?.images?.[0]||item.variantImage||'',
       available,baseAvailable,unitPrice:quoted?.unitPrice??null,total:quoted?.total??null,active:valid,missingSelection,itemProduct:product,
     };
   });
@@ -104,8 +112,8 @@ export async function validateBag(items,user,zone) {
 }
 function assignRequestQuote(quote) {
   return {
-    items: quote.map(({product,variant,variantSku,variantName,variantImage,sellUnit,sellUnitName,sellQuantity,conversion,appliedOffer,quantity,name,sellingPrice,total,discount,savings,originalUnit})=>({
-      product,variant,variantSku,variantName,variantImage,sellUnit,sellUnitName,sellQuantity,conversion,appliedOffer,quantity,name,quotedUnit:sellingPrice,quotedTotal:total,quotedDiscount:discount,quotedSavings:savings,quotedMrp:originalUnit,
+    items: quote.map(({product,variant,variantSku,variantName,variantType,variantShadeNumber,variantColor,variantFinish,variantSize,variantAttributes,variantImage,sellUnit,sellUnitName,sellQuantity,conversion,appliedOffer,quantity,name,sellingPrice,total,discount,savings,originalUnit})=>({
+      product,variant,variantSku,variantName,variantType,variantShadeNumber,variantColor,variantFinish,variantSize,variantAttributes,variantImage,sellUnit,sellUnitName,sellQuantity,conversion,appliedOffer,quantity,name,quotedUnit:sellingPrice,quotedTotal:total,quotedDiscount:discount,quotedSavings:savings,quotedMrp:originalUnit,
     })),
     estimatedTotal: quote.reduce((sum,item)=>sum+item.total,0),
     pricingFingerprint: quoteSignature(quote),

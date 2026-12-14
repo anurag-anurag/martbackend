@@ -1,5 +1,7 @@
 import {indianMobile,maskedMobile} from '../Shared/shopping.mjs';
-import {priceLine, packMetrics, offerHint, VARIANT_TYPES, variantTypeSlug, variantTypeLabel, variantSkuPrefix, activeProductVariants, effectiveStockVariant, hasMultiAttributes, isPhotoVariantProduct, productActiveSellingUnits, requiresVariantSelection} from '../Shared/pricing.mjs';
+import {priceLine, packMetrics, offerHint, VARIANT_TYPES, variantTypeSlug, variantTypeLabel, variantSkuPrefix, activeProductVariants, effectiveStockVariant, hasMultiAttributes, isPhotoVariantProduct, productActiveSellingUnits, requiresVariantSelection, normalizeVariantSnapshot, formatVariantDetails} from '../Shared/pricing.mjs';
+import { PassThrough } from 'node:stream';
+import { writeInvoiceTo, renderShoppingSummary } from '../src/services/invoices.js';
 import {feedbackOf,isQuiet} from '../Shared/feedback.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -500,4 +502,100 @@ test('multi-attribute combinations and variant-specific selling units validate a
     ],
   };
   assert.equal(productSchema.safeParse(dupCombo).success, false);
+});
+
+test('normalizeVariantSnapshot, formatVariantDetails, and PDF renderers preserve complete variant metadata', async () => {
+  const shadeProduct = {
+    name: 'Compact Powder',
+    variantType: 'shade',
+    images: ['/uploads/powder.webp'],
+    variants: [
+      {
+        key: 'warm-sand',
+        sku: 'SGS-012-SH01',
+        name: 'Warm-Sand',
+        variantType: 'shade',
+        shadeNumber: '01',
+        color: '#E6A875',
+        finish: 'Matte',
+        size: '9 g',
+        attributes: [{ name: 'Tone', value: 'Warm' }],
+        images: [],
+      },
+    ],
+  };
+  const snap = normalizeVariantSnapshot('warm-sand', shadeProduct);
+  assert.equal(snap.variantSku, 'SGS-012-SH01');
+  assert.equal(snap.variantType, 'shade');
+  assert.equal(snap.variantShadeNumber, '01');
+  assert.equal(snap.variantColor, '#E6A875');
+  assert.equal(snap.variantFinish, 'Matte');
+  assert.equal(snap.variantSize, '9 g');
+  assert.deepEqual(snap.variantAttributes, [{ name: 'Tone', value: 'Warm' }]);
+
+  const formatted = formatVariantDetails(snap, { includeSku: true, includeColor: true });
+  assert.equal(formatted.headline, 'Shade: #01 Warm-Sand');
+  assert.ok(formatted.details.includes('Tone: Warm'));
+  assert.ok(formatted.details.includes('Finish: Matte'));
+  assert.ok(formatted.details.includes('Size: 9 g'));
+  assert.ok(formatted.details.includes('Color: #E6A875'));
+  assert.ok(formatted.details.includes('SKU SGS-012-SH01'));
+
+  const chunks = [];
+  const stream = new PassThrough();
+  stream.on('data', c => chunks.push(c));
+  const done = new Promise(resolve => stream.on('end', () => resolve(Buffer.concat(chunks))));
+  writeInvoiceTo(stream, {
+    number: 'INV-TEST-01',
+    createdAt: new Date(),
+    buyer: { name: 'Customer', mobile: '+919876543210' },
+    invoice: { name: 'Surya Store', address: 'Main Market', phone: '9876543210', currency: 'INR', taxEnabled: true, taxId: 'GST123', footer: 'Thanks' },
+    items: [{
+      name: 'Compact Powder',
+      sku: 'SGS-012',
+      ...snap,
+      unit: 'piece',
+      quantity: 1000,
+      unitPrice: 29900,
+      sellingPrice: 24900,
+      originalUnit: 29900,
+      customerSavings: 5000,
+      gross: 29900,
+      discount: 5000,
+      net: 24000,
+      tax: 900,
+    }],
+    net: 24000,
+    tax: 900,
+    total: 24900,
+    refunds: [],
+  }, [{ type: 'sale', method: 'upi', amount: 24900 }], 'Asia/Kolkata');
+  const pdf = await done;
+  assert.ok(pdf.subarray(0, 5).toString('utf8').startsWith('%PDF-'));
+
+  const sumChunks = [];
+  const resStub = new PassThrough();
+  resStub.type = () => resStub;
+  resStub.attachment = () => resStub;
+  resStub.on('data', c => sumChunks.push(c));
+  const sumDone = new Promise(resolve => resStub.on('end', () => resolve(Buffer.concat(sumChunks))));
+  await renderShoppingSummary(resStub, {
+    code: 'ABCDEF1234',
+    createdAt: new Date(),
+    currency: 'INR',
+    estimatedTotal: 24900,
+    originalTotal: 29900,
+    totalSavings: 5000,
+    items: [{
+      name: 'Compact Powder',
+      ...snap,
+      quantity: 1000,
+      unitPrice: 24900,
+      originalUnit: 29900,
+      discount: 5000,
+      total: 24900,
+    }],
+  }, { name: 'Surya Store', address: 'Main Market', phone: '9876543210' }, 'Customer', null, 'Asia/Kolkata');
+  const sumPdf = await sumDone;
+  assert.ok(sumPdf.subarray(0, 5).toString('utf8').startsWith('%PDF-'));
 });

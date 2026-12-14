@@ -1,6 +1,6 @@
 import { divider } from '../../Shared/pricing.mjs';
 import { z } from 'zod';
-import { Category, InventoryBatch, Product, Sale, StoreSettings, Supplier } from '../models.js';
+import { Category, InventoryBatch, Product, Purchase, Sale, StoreSettings, Supplier } from '../models.js';
 import { audit, transaction } from '../db.js';
 import { requireThat, sellableFilter } from '../domain.js';
 import * as v from '../validation.js';
@@ -120,11 +120,25 @@ export async function saveProduct(data, key, opening, actor, variantStocks, migr
       const keys = new Set((data.variants || []).map(variant => variant.key));
       const removed = row.variants.filter(variant => !keys.has(variant.key)).map(variant => variant.key);
       if (removed.length) {
-        const [hasBatches, hasSales] = await Promise.all([
-          InventoryBatch.exists({ product: row.id, variant: { $in: removed } }).session(session),
+        const [hasSales, hasPurchases] = await Promise.all([
           Sale.exists({ 'items.product': row._id, 'items.variant': { $in: removed } }).session(session),
+          Purchase.exists({ 'lines.product': row._id, 'lines.variant': { $in: removed } }).session(session),
         ]);
-        requireThat(!hasBatches && !hasSales, 409, 'Variants with stock or sales history cannot be deleted. Archive them instead.');
+        requireThat(!hasSales && !hasPurchases, 409, 'Variants that already appear on sales or purchase bills cannot be deleted.');
+        const leftoverBatches = await InventoryBatch.find({ product: row.id, variant: { $in: removed }, quantity: { $gt: 0 } })
+          .select('variant quantity')
+          .session(session)
+          .lean();
+        const qtyByRemovedVariant = new Map();
+        for (const batch of leftoverBatches) {
+          qtyByRemovedVariant.set(batch.variant, (qtyByRemovedVariant.get(batch.variant) || 0) + batch.quantity);
+        }
+        for (const [removedVariant, removedQty] of qtyByRemovedVariant.entries()) {
+          if (removedQty > 0) {
+            await removeStock(row, { quantity: removedQty, variant: removedVariant }, { session, actor, type: 'adjustment', reason: 'Deleted product variant' });
+          }
+        }
+        await InventoryBatch.deleteMany({ product: row.id, variant: { $in: removed } }).session(session);
       }
       requireThat(!row.quantity || row.unit === clean.unit,409,'Remove stock before changing the unit of measure.');
       if (row.quantity) delete clean.purchasePrice;
