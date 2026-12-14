@@ -52,11 +52,23 @@ export async function quoteItems(items,taxEnabled,{session,zone,policy}={}) {
     const valid=!!product && variantActive && !missingSelection && validSellUnit;
     const quoted=valid?priceLine(product,item.variant,sellQuantity,taxEnabled?product.tax:0,0,day,{sellUnit,unitQuantity:sellQuantity,policy:unitPolicy}):null;
     const variantKey=effectiveStockVariant(product,item.variant)||'base';
-    const baseAvailable=product?.stock?.[variantKey]||0;
+    let baseAvailable=product?.stock?.[variantKey]||0;
+    const useTotalVariantFallback=!!product && !item.variant && !requiresVariantSelection(product) && baseAvailable<=0 && (product?.available||0)>0;
+    if(useTotalVariantFallback && !product.sealedPackTracking){
+      baseAvailable=product.available;
+    }
     let available=baseAvailable;
     if(valid&&product.sealedPackTracking){
-      const packInfo=product.packStock?.[variantKey];
-      available=sellUnit?(packInfo?.packs?.[sellUnit]||0)*1000:(packInfo?.loose||0);
+      if(useTotalVariantFallback){
+        const activeKeys=(product.variants||[]).filter(v=>!v.archived&&v.active!==false).map(v=>v.key);
+        const totalPacks=activeKeys.reduce((sum,vk)=>sum+(product.packStock?.[vk]?.packs?.[sellUnit]||0),0);
+        const totalLoose=activeKeys.reduce((sum,vk)=>sum+(product.packStock?.[vk]?.loose||0),0);
+        baseAvailable=product.available;
+        available=sellUnit?totalPacks*1000:totalLoose;
+      }else{
+        const packInfo=product.packStock?.[variantKey];
+        available=sellUnit?(packInfo?.packs?.[sellUnit]||0)*1000:(packInfo?.loose||0);
+      }
     }else if(valid&&quoted?.conversion&&quoted.conversion!==1000){
       available=Math.floor((baseAvailable*1000)/quoted.conversion);
     }
@@ -93,12 +105,16 @@ async function checkedQuote(grouped,store,session,zone) {
   const categories=new Set((await publicCategories()).map(row=>String(row._id)));
   const quote=await quoteItems(grouped,store.taxEnabled,{session,zone,policy:unitPolicyOf(store)});
   const baseRequested=new Map();
+  const totalRequested=new Map();
   for(const item of quote) {
     const product=item.itemProduct;
     if(item.missingSelection)requireThat(false,422,'Please select your preferred '+variantTypeLabel(product).toLowerCase()+' for '+product.name+'.');
     requireThat(item.active && categories.has(String(product.category)) && (!product.subcategory || categories.has(String(product.subcategory))),404,'An item is no longer in the catalogue.');
     validateUnit(product,item.sellQuantity,item.variant,item.sellUnit||'');
     requireThat(item.available>=item.sellQuantity,409,item.name+' no longer has enough stock.');
+    const pid=String(item.product);
+    totalRequested.set(pid,(totalRequested.get(pid)||0)+item.quantity);
+    requireThat((product?.available||0)>=totalRequested.get(pid),409,item.name+' no longer has enough stock.');
     const key=item.product+':'+effectiveStockVariant(product,item.variant||'');
     baseRequested.set(key,(baseRequested.get(key)||0)+item.quantity);
     requireThat(item.baseAvailable>=baseRequested.get(key),409,item.name+' no longer has enough stock.');

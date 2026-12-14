@@ -1,4 +1,4 @@
-import { effectiveStockVariant, isWholeUnit, priceLine, resolveSellingUnit } from '../../Shared/pricing.mjs';
+import { effectiveStockVariant, isWholeUnit, priceLine, requiresVariantSelection, resolveSellingUnit } from '../../Shared/pricing.mjs';
 import { catalogue, catalogueItem } from './catalogue-view.js';
 import { publicCategories } from './categories.js';
 import { publicStoreSettings } from './settings.js';
@@ -29,8 +29,18 @@ const navigationCommand = /^(?:(?:please|can you|could you)\s+)?(?:open|go to|ta
 
 function stockFor(row, variant, unit) {
   const stockKey = effectiveStockVariant(row, variant) || 'base';
-  if (row.sealedPackTracking) return unit.key ? (row.packStock?.[stockKey]?.packs?.[unit.key] || 0) * 1000 : (row.packStock?.[stockKey]?.loose || 0);
-  const amount = row.stock?.[stockKey] || 0;
+  let amount = row.stock?.[stockKey] || 0;
+  const useTotalFallback = !variant && !requiresVariantSelection(row) && amount <= 0 && (row.available || 0) > 0;
+  if (row.sealedPackTracking) {
+    if (useTotalFallback) {
+      const keys = (row.variants || []).filter(v => !v.archived && v.active !== false).map(v => v.key);
+      return unit.key
+        ? keys.reduce((s, vk) => s + (row.packStock?.[vk]?.packs?.[unit.key] || 0), 0) * 1000
+        : keys.reduce((s, vk) => s + (row.packStock?.[vk]?.loose || 0), 0);
+    }
+    return unit.key ? (row.packStock?.[stockKey]?.packs?.[unit.key] || 0) * 1000 : (row.packStock?.[stockKey]?.loose || 0);
+  }
+  if (useTotalFallback) amount = row.available;
   return unit.key ? Math.floor(amount / unit.conversion) * 1000 : amount;
 }
 function unitFor(row, options, settings, variant) {

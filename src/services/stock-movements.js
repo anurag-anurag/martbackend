@@ -136,16 +136,24 @@ export async function removeStock(product, line, context) {
     batches.length === 0 &&
     !requiresVariantSelection(product)
   ) {
-    const activeKeys = (product.variants || []).filter(v => !v.archived && v.active !== false).map(v => v.key);
+    const activeVars = (product.variants || []).filter(v => !v.archived && v.active !== false);
+    const activeKeys = activeVars.map(v => v.key);
     if (activeKeys.length) {
+      const priority = new Map();
+      activeVars.forEach((v, idx) => priority.set(v.key, v.isDefault ? -1 : idx));
       batches = await InventoryBatch.find({ ...eligible, variant: { $in: activeKeys } })
         .sort({ expiresAt: 1, createdAt: 1 })
         .session(context.session);
+      batches.sort((a, b) =>
+        ((a.expiresAt ? +a.expiresAt : Infinity) - (b.expiresAt ? +b.expiresAt : Infinity))
+        || ((priority.get(a.variant) ?? 999) - (priority.get(b.variant) ?? 999))
+        || (+a.createdAt - +b.createdAt),
+      );
       if (batches.length) stockVariant = batches[0].variant || '';
     }
   }
   const stockLine = stockVariant === (line.variant || '') ? line : { ...line, variant: stockVariant };
-  batches.sort((a, b) => (a.expiresAt ? +a.expiresAt : Infinity) - (b.expiresAt ? +b.expiresAt : Infinity));
+  const movementLineFor = batch => (!line.variant && batch?.variant ? { ...line, variant: batch.variant } : stockLine);
 
   const sealedPackSale = product.sealedPackTracking === true && context.type === 'sale';
   let remaining = resolved.baseQuantity;
@@ -175,7 +183,7 @@ export async function removeStock(product, line, context) {
       remaining -= count;
       cost += usedCost;
       await batch.save({ session: context.session });
-      await movement(product, stockLine, batch, -count, usedCost, context);
+      await movement(product, movementLineFor(batch), batch, -count, usedCost, context);
       allocations.push({ batch: batch.id, quantity: count });
     }
   } else if (sealedPackSale) {
@@ -193,7 +201,7 @@ export async function removeStock(product, line, context) {
       remaining -= count;
       cost += usedCost;
       await batch.save({ session: context.session });
-      await movement(product, stockLine, batch, -count, usedCost, context);
+      await movement(product, movementLineFor(batch), batch, -count, usedCost, context);
       allocations.push({ batch: batch.id, quantity: count });
     }
   } else {
@@ -209,7 +217,7 @@ export async function removeStock(product, line, context) {
       remaining -= count;
       cost += usedCost;
       await batch.save({ session: context.session });
-      await movement(product, stockLine, batch, -count, usedCost, context);
+      await movement(product, movementLineFor(batch), batch, -count, usedCost, context);
       allocations.push({ batch: batch.id, quantity: count });
     }
   }

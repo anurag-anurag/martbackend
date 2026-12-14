@@ -1,5 +1,5 @@
 import {indianMobile,maskedMobile} from '../Shared/shopping.mjs';
-import {priceLine, packMetrics, offerHint, VARIANT_TYPES, variantTypeSlug, variantTypeLabel, variantSkuPrefix, activeProductVariants, effectiveStockVariant, hasMultiAttributes, isPhotoVariantProduct, productActiveSellingUnits, requiresVariantSelection, normalizeVariantSnapshot, formatVariantDetails} from '../Shared/pricing.mjs';
+import {priceLine, packMetrics, offerHint, VARIANT_TYPES, variantTypeSlug, variantTypeLabel, variantSkuPrefix, activeProductVariants, defaultSelectableVariantKey, effectiveStockVariant, hasIndividualVariantStock, hasMultiAttributes, isPhotoVariantProduct, productActiveSellingUnits, requiresVariantSelection, normalizeVariantSnapshot, formatVariantDetails} from '../Shared/pricing.mjs';
 import { PassThrough } from 'node:stream';
 import { writeInvoiceTo, renderShoppingSummary } from '../src/services/invoices.js';
 import {feedbackOf,isQuiet} from '../Shared/feedback.mjs';
@@ -594,4 +594,41 @@ test('normalizeVariantSnapshot, formatVariantDetails, and PDF renderers preserve
   }, { name: 'Surya Store', address: 'Main Market', phone: '9876543210' }, 'Customer', null, 'Asia/Kolkata');
   const sumPdf = await sumDone;
   assert.ok(sumPdf.subarray(0, 5).toString('utf8').startsWith('%PDF-'));
+});
+
+test('individual variant stock auto-selects first in-stock variant while preserving shared base stock', () => {
+  const strobeCream = {
+    _id: '6b1f765f0695f82c8edea0db',
+    name: 'Sotrue Strobe Cream',
+    variantType: 'shade',
+    variantsEnabled: true,
+    available: 16000,
+    stock: { v_s91uma2039v4: 6000, v_7iccfw8x3y02: 10000 },
+    variants: [
+      { key: 'v_s91uma2039v4', name: 'Royal Gold', color: '#eab308', active: true },
+      { key: 'v_7iccfw8x3y02', name: 'Rose Pink', color: '#d66b88', active: true },
+    ],
+  };
+  assert.equal(hasIndividualVariantStock(strobeCream), true);
+  assert.equal(defaultSelectableVariantKey(strobeCream), 'v_s91uma2039v4');
+
+  const outFirst = {
+    ...strobeCream,
+    stock: { v_s91uma2039v4: 0, v_7iccfw8x3y02: 10000 },
+    available: 10000,
+  };
+  assert.equal(defaultSelectableVariantKey(outFirst), 'v_7iccfw8x3y02');
+
+  const sharedShade = {
+    _id: '6b1f765f0695f82c8edea0dc',
+    name: 'Lipstick',
+    variantType: 'shade',
+    available: 20000,
+    stock: { base: 20000 },
+    variants: [
+      { key: 'ruby', name: 'Ruby', color: '#c0262d', active: true },
+    ],
+  };
+  assert.equal(hasIndividualVariantStock(sharedShade), false);
+  assert.equal(defaultSelectableVariantKey(sharedShade), '');
 });

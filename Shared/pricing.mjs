@@ -155,6 +155,23 @@ export function requiresVariantSelection(product) {
   return product?.variantSelectionRequired === true;
 }
 
+export function hasIndividualVariantStock(product) {
+  const active = activeProductVariants(product);
+  if (!active.length) return false;
+  return active.some(v => (product?.stock?.[v.key] || 0) > 0);
+}
+
+export function defaultSelectableVariantKey(product, availableFn) {
+  const active = activeProductVariants(product);
+  if (!active.length) return '';
+  if (!hasIndividualVariantStock(product) || (product?.stock?.base || 0) > 0) return '';
+  const hasStock = v => (availableFn ? availableFn(product, v.key) : (product?.stock?.[v.key] || 0)) > 0;
+  const def = active.find(v => v.isDefault && hasStock(v));
+  if (def) return def.key;
+  const firstInStock = active.find(hasStock);
+  return firstInStock?.key || active[0]?.key || '';
+}
+
 export const effectiveStockVariant = (product, variant = '') => {
   if (!variant) return '';
   const match = product?.variants?.find(row => row.key === variant);
