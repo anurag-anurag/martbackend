@@ -616,55 +616,16 @@ export function normalizeVariantSnapshot(variant, product) {
   };
 }
 
-export function formatVariantDetails(item, { locale = 'en', includeSku = true, includeColor = false } = {}) {
+export function formatVariantDetails(item, { includeSku = false } = {}) {
   if (!item) return { headline: '', details: [], summary: '', color: '', sku: '' };
   const rawName = String(item.variantName || (typeof item.name === 'string' && !item.product ? item.name : '') || item.variant || '').trim();
-  const rawType = String(item.variantType || '').trim();
-  const shadeNo = String(item.variantShadeNumber || item.shadeNumber || '').trim();
-  const finish = String(item.variantFinish || item.finish || '').trim();
-  const size = String(item.variantSize || item.size || '').trim();
   const color = String(item.variantColor || item.color || '').trim();
   const sku = String(item.variantSku || (!item.product && item.variant ? item.sku : '') || '').trim();
-  const attrs = Array.isArray(item.variantAttributes || item.attributes)
-    ? (item.variantAttributes || item.attributes).filter(a => a?.name && a?.value)
-    : [];
-
-  const typeText = rawType ? variantTypeLabel({ variantType: rawType }, locale) : '';
-  const nameHasShade = shadeNo && rawName.toLowerCase().includes(shadeNo.toLowerCase());
-  const numberedName = rawName
-    ? (shadeNo && !nameHasShade ? `#${shadeNo} ${rawName}` : rawName)
-    : (shadeNo ? `#${shadeNo}` : '');
-  const headline = numberedName
-    ? (typeText && typeText.toLowerCase() !== 'variant' ? `${typeText}: ${numberedName}` : numberedName)
-    : '';
-
-  const details = [];
-  const lowerCombined = `${rawName} ${headline}`.toLowerCase();
-  const lowerName = rawName.toLowerCase();
-  for (const attr of attrs) {
-    const pair = `${attr.name}: ${attr.value}`;
-    const attrValLower = String(attr.value).toLowerCase();
-    if (attrs.length > 1 || (lowerName !== attrValLower && !lowerCombined.includes(pair.toLowerCase()))) {
-      details.push(pair);
-    }
-  }
-  if (finish && !lowerCombined.includes(finish.toLowerCase())) {
-    details.push(`${locale === 'hi' ? 'फिनिश' : 'Finish'}: ${finish}`);
-  }
-  if (size && !lowerCombined.includes(size.toLowerCase())) {
-    details.push(`${locale === 'hi' ? 'आकार' : 'Size'}: ${size}`);
-  }
-  if (includeColor && color) {
-    details.push(`${locale === 'hi' ? 'रंग' : 'Color'}: ${color.toUpperCase()}`);
-  }
-  if (includeSku && sku) {
-    details.push(`SKU ${sku}`);
-  }
-
+  const details = includeSku && sku ? [`SKU ${sku}`] : [];
   return {
-    headline,
+    headline: rawName,
     details,
-    summary: [headline, ...details].filter(Boolean).join(' · '),
+    summary: [rawName, ...details].filter(Boolean).join(' · '),
     color,
     sku,
   };

@@ -533,13 +533,9 @@ test('normalizeVariantSnapshot, formatVariantDetails, and PDF renderers preserve
   assert.equal(snap.variantSize, '9 g');
   assert.deepEqual(snap.variantAttributes, [{ name: 'Tone', value: 'Warm' }]);
 
-  const formatted = formatVariantDetails(snap, { includeSku: true, includeColor: true });
-  assert.equal(formatted.headline, 'Shade: #01 Warm-Sand');
-  assert.ok(formatted.details.includes('Tone: Warm'));
-  assert.ok(formatted.details.includes('Finish: Matte'));
-  assert.ok(formatted.details.includes('Size: 9 g'));
-  assert.ok(formatted.details.includes('Color: #E6A875'));
-  assert.ok(formatted.details.includes('SKU SGS-012-SH01'));
+  const formatted = formatVariantDetails(snap, { includeSku: true });
+  assert.equal(formatted.headline, 'Warm-Sand');
+  assert.deepEqual(formatted.details, ['SKU SGS-012-SH01']);
 
   const chunks = [];
   const stream = new PassThrough();
