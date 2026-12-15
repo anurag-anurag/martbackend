@@ -39,14 +39,34 @@ export function requestDocument(row) {
     })};
 }
 
-const listFields='number createdAt invoice.currency items.quantity total refunds.net refunds.tax';
-const detailsFields='number createdAt invoice items.name items.sku items.variant items.variantSku items.variantName items.variantType items.variantShadeNumber items.variantColor items.variantFinish items.variantSize items.variantAttributes items.variantImage items.unit items.sellUnit items.sellUnitName items.sellQuantity items.conversion items.appliedOffer items.quantity items.sellingPrice items.unitPrice items.originalUnit items.discount items.customerSavings items.net items.tax net tax total buyer.name refunds.net refunds.tax';
+const listFields='number createdAt lastEditedAt invoice.currency items.quantity total originalBill.total revisions.adjustmentAmount revisions.editedAt revisions.removedItems.name revisions.removedItems.variantName revisions.removedItems.removedQuantity revisions.removedItems.removedSellQuantity revisions.removedItems.unit revisions.removedItems.sellUnitName revisions.removedItems.removedAmount refunds.net refunds.tax';
+const detailsFields='number createdAt lastEditedAt invoice items.name items.sku items.variant items.variantSku items.variantName items.variantType items.variantShadeNumber items.variantColor items.variantFinish items.variantSize items.variantAttributes items.variantImage items.unit items.sellUnit items.sellUnitName items.sellQuantity items.conversion items.appliedOffer items.quantity items.sellingPrice items.unitPrice items.originalUnit items.discount items.customerSavings items.net items.tax net tax total originalBill.capturedAt originalBill.total originalBill.discount originalBill.net originalBill.tax originalBill.items.name originalBill.items.variantName originalBill.items.variant originalBill.items.unit originalBill.items.sellUnit originalBill.items.sellUnitName originalBill.items.sellQuantity originalBill.items.conversion originalBill.items.quantity originalBill.items.sellingPrice originalBill.items.unitPrice originalBill.items.net originalBill.items.tax revisions buyer.name refunds.net refunds.tax';
 export function customerBill(sale,payments,details=false) {
   const refunded=(sale.refunds||[]).reduce((sum,row)=>sum+row.net+row.tax,0);
   const credit=(payments||[]).filter(row=>row.type==='sale'&&row.method==='credit').reduce((sum,row)=>sum+row.amount,0);
-  const status=refunded&&refunded>=sale.total?'Refunded':refunded?'Partially refunded':credit?'Credit recorded':'Paid';
+  const revisions=sale.revisions||[];
+  const edited=revisions.length>0;
+  const adjustedTotal=revisions.reduce((sum,row)=>sum+(row.adjustmentAmount||0),0);
+  const originalTotal=sale.originalBill?.total??sale.total;
+  const status=refunded&&refunded>=sale.total?'Refunded':refunded?'Partially refunded':edited&&sale.total===0?'Updated · Cancelled':credit?(edited?'Credit recorded (Updated)':'Credit recorded'):(edited?'Paid (Updated)':'Paid');
   const totalDiscount=details?sale.items.reduce((sum,row)=>sum+Math.max(row.discount||0,row.customerSavings||0),0):0;
-  return {_id:sale._id,number:sale.number,createdAt:sale.createdAt,currency:sale.invoice?.currency||'INR',
+  const mapRemoved=entry=>({
+    name:entry.name,
+    variant:entry.variantName||entry.variant||'',
+    unit:entry.unit||'',
+    sellUnit:entry.sellUnit||'',
+    sellUnitName:entry.sellUnitName||'',
+    conversion:entry.conversion,
+    previousQuantity:entry.previousQuantity,
+    newQuantity:entry.newQuantity,
+    removedQuantity:entry.removedQuantity,
+    previousSellQuantity:entry.previousSellQuantity,
+    newSellQuantity:entry.newSellQuantity,
+    removedSellQuantity:entry.removedSellQuantity,
+    removedAmount:entry.removedAmount||0,
+  });
+  const removedItems=revisions.flatMap(rev=>(rev.removedItems||[]).map(mapRemoved));
+  return {_id:sale._id,number:sale.number,createdAt:sale.createdAt,lastEditedAt:sale.lastEditedAt||null,edited,originalTotal,adjustedTotal,removedItems,currency:sale.invoice?.currency||'INR',
     count:sale.items.length,total:sale.total,refunded,status,...(details&&{
       store:sale.invoice?.name,
       totalDiscount,
@@ -65,6 +85,34 @@ export function customerBill(sale,payments,details=false) {
         return {name:row.name,sku:row.sku||'',variant:row.variant,variantSku:row.variantSku||'',variantName:row.variantName||'',variantType:row.variantType||'',variantShadeNumber:row.variantShadeNumber||'',variantColor:row.variantColor||'',variantFinish:row.variantFinish||'',variantSize:row.variantSize||'',variantAttributes:row.variantAttributes||[],variantImage:row.variantImage||'',unit:row.unit,sellUnit:row.sellUnit,sellUnitName:row.sellUnitName,sellQuantity:row.sellQuantity,conversion:row.conversion,appliedOffer:row.appliedOffer,quantity:row.quantity,
           unitPrice:unit,originalUnit,discount:disc,tax:row.tax,total:row.net+row.tax};
       }),
+      revisions:revisions.map(rev=>({
+        editedAt:rev.editedAt,
+        reason:rev.reason,
+        refundMethod:rev.refundMethod,
+        previousTotal:rev.previousTotal,
+        newTotal:rev.newTotal,
+        adjustmentAmount:rev.adjustmentAmount||0,
+        removedItems:(rev.removedItems||[]).map(mapRemoved),
+      })),
+      originalBill:sale.originalBill?{
+        capturedAt:sale.originalBill.capturedAt||sale.createdAt,
+        total:sale.originalBill.total,
+        discount:sale.originalBill.discount,
+        net:sale.originalBill.net,
+        tax:sale.originalBill.tax,
+        items:(sale.originalBill.items||[]).map(row=>({
+          name:row.name,
+          variant:row.variantName||row.variant||'',
+          unit:row.unit||'',
+          sellUnit:row.sellUnit||'',
+          sellUnitName:row.sellUnitName||'',
+          sellQuantity:row.sellQuantity,
+          conversion:row.conversion,
+          quantity:row.quantity,
+          unitPrice:row.sellingPrice??row.unitPrice,
+          total:(row.net||0)+(row.tax||0),
+        })),
+      }:null,
       payments:payments.filter(row=>row.type==='sale').map(row=>({method:row.method,amount:row.amount})),
     })};
 }

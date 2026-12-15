@@ -10,6 +10,8 @@ import { internationalMobile,whatsappChatLink } from '../Shared/whatsapp.mjs';
 import { dateKey,escapeRegex,invoiceCode,lineCost,lineTotals,localDayStart,prorate,share,summary,windowOf } from '../src/domain.js';
 import { formatSku, parseSgsSequence, assignVariantSkus } from '../src/services/sku.js';
 import { product as productSchema } from '../src/validators/retail.js';
+import { BILL_EDIT_WINDOW_MS, isBillEditable } from '../src/services/bill-edit.js';
+import { customerBill } from '../src/services/customer-bills.js';
 import { splitSpeechChunks } from '../src/services/speech.js';
 import { answerConversation } from '../src/services/sia-provider.js';
 import { ProductAiUsage } from '../src/services/product-ai-storage.js';
@@ -631,4 +633,90 @@ test('individual variant stock auto-selects first in-stock variant while preserv
   };
   assert.equal(hasIndividualVariantStock(sharedShade), false);
   assert.equal(defaultSelectableVariantKey(sharedShade), '');
+});
+
+test('24-hour bill edit window, customer bill summary, and updated invoice PDF regeneration work consistently', async () => {
+  const createdAt = new Date('2026-12-15T10:00:00.000Z');
+  const activeSale = {
+    _id: '6b1f765f0695f82c8edea0ef',
+    number: 'SM-2612EDIT1',
+    createdAt,
+    lastEditedAt: new Date('2026-12-15T12:00:00.000Z'),
+    items: [
+      {
+        name: 'Aloe Gel',
+        sku: 'SGS-001',
+        unit: 'piece',
+        quantity: 1000,
+        unitPrice: 12000,
+        sellingPrice: 10000,
+        originalUnit: 12000,
+        discount: 2000,
+        customerSavings: 2000,
+        net: 10000,
+        tax: 0,
+        returned: 0,
+      },
+    ],
+    net: 10000,
+    tax: 0,
+    total: 10000,
+    refunds: [],
+    originalBill: {
+      capturedAt: createdAt,
+      total: 18000,
+      discount: 2000,
+      net: 18000,
+      tax: 0,
+      items: [],
+    },
+    revisions: [
+      {
+        editedAt: new Date('2026-12-15T12:00:00.000Z'),
+        reason: 'Customer removed soap',
+        refundMethod: 'cash',
+        previousTotal: 18000,
+        newTotal: 10000,
+        adjustmentAmount: 8000,
+        removedItems: [
+          {
+            name: 'Neem Soap',
+            unit: 'piece',
+            previousQuantity: 1000,
+            newQuantity: 0,
+            removedQuantity: 1000,
+            removedAmount: 8000,
+          },
+        ],
+      },
+    ],
+    invoice: { name: 'Surya General Store', currency: 'INR', taxEnabled: false },
+  };
+
+  assert.equal(isBillEditable(activeSale, createdAt.getTime() + BILL_EDIT_WINDOW_MS - 1), true);
+  assert.equal(isBillEditable(activeSale, createdAt.getTime() + BILL_EDIT_WINDOW_MS), false);
+
+  const summaryView = customerBill(activeSale, [{ type: 'sale', method: 'cash', amount: 18000 }], false);
+  assert.equal(summaryView.status, 'Paid (Updated)');
+  assert.equal(summaryView.edited, true);
+  assert.equal(summaryView.originalTotal, 18000);
+  assert.equal(summaryView.total, 10000);
+  assert.equal(summaryView.adjustedTotal, 8000);
+  assert.equal(summaryView.removedItems.length, 1);
+  assert.equal(summaryView.removedItems[0].name, 'Neem Soap');
+
+  const detailView = customerBill(activeSale, [{ type: 'sale', method: 'cash', amount: 18000 }], true);
+  assert.equal(detailView.revisions.length, 1);
+  assert.equal(detailView.originalBill.total, 18000);
+
+  const stream = new PassThrough();
+  const chunks = [];
+  const pdfDone = new Promise((resolve, reject) => {
+    stream.on('data', (chunk) => chunks.push(chunk));
+    stream.on('end', () => resolve(Buffer.concat(chunks)));
+    stream.on('error', reject);
+  });
+  writeInvoiceTo(stream, activeSale, [{ type: 'sale', method: 'cash', amount: 18000 }], 'Asia/Kolkata', { customerView: true });
+  const pdfBuf = await pdfDone;
+  assert.ok(pdfBuf.subarray(0, 5).toString('utf8').startsWith('%PDF-'));
 });

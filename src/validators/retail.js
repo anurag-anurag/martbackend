@@ -151,6 +151,15 @@ export const refund = z.object({
   key: z.uuid(), reason: required(400), method: z.enum(PAYMENT_METHODS),
   items: z.array(z.object({ index: z.number().int().min(0).max(79), quantity }).strict()).min(1).max(80),
 }).strict();
+export const billEdit = z.object({
+  key: z.uuid(),
+  reason: required(400),
+  refundMethod: z.enum(PAYMENT_METHODS).default('cash'),
+  items: z.array(z.object({
+    index: z.number().int().min(0).max(79),
+    quantity: z.number().int().min(0).max(100_000_000),
+  }).strict()).min(1).max(80),
+}).strict();
 export const batchFields = {
   batch: string(80).optional(), manufacturedAt: isoDate.optional(), expiresAt: expiry.optional(),
 };

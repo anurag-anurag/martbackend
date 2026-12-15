@@ -19,8 +19,14 @@ export function keepInvoiceSafe(sale) {
     if (removeAllocations) delete copy.allocations;
     return copy;
   };
-  visible.items = sale.items.map(item => withoutCost(item, true));
-  visible.refunds = sale.refunds.map(refund => ({ ...withoutCost(refund), items: refund.items.map(item => withoutCost(item)) }));
+  visible.items = (sale.items || []).map(item => withoutCost(item, true));
+  visible.refunds = (sale.refunds || []).map(refund => ({ ...withoutCost(refund), items: (refund.items || []).map(item => withoutCost(item)) }));
+  if (sale.originalBill) {
+    visible.originalBill = {
+      ...withoutCost(sale.originalBill),
+      items: (sale.originalBill.items || []).map(item => withoutCost(item)),
+    };
+  }
   return visible;
 }
 function documentFor(stream) {
@@ -72,7 +78,7 @@ function header(doc,{store,contacts,title,badge}) {
 }
 function field(doc,label,value,x,y,w) {
   text(doc,label,x,y,w,{size:8,bold:true,color:purple,height:11});
-  text(doc,value,x,y+14,w,{size:10,height:26});
+  text(doc,value,x,y+14,w,{size:10,height:30});
 }
 function details(doc,{referenceLabel,reference,created,buyer}) {
   const w=width(doc),x=padding+13,gap=16,y=doc.y;
@@ -204,39 +210,69 @@ export function renderInvoice(res,sale,payments,zone,options) {
 export function writeInvoiceTo(stream,sale,payments,zone,{customerView=false}={}) {
   const document=documentFor(stream);
   const format=value=>amount(value,sale.invoice.currency);
-  const refunded=sale.refunds.reduce((total,refund)=>total+refund.net+refund.tax,0);
+  const refunded=(sale.refunds||[]).reduce((total,refund)=>total+refund.net+refund.tax,0);
+  const revisions=sale.revisions||[];
+  const edited=revisions.length>0;
   const status=refunded>0 ? (refunded>=sale.total?'REFUNDED':'PARTIAL REFUND')
-    : payments.some(row=>row.method==='credit'&&row.type==='sale')?'CREDIT RECORDED':'PAID';
+    : edited&&sale.total===0 ? 'UPDATED · CANCELLED'
+    : payments.some(row=>row.method==='credit'&&row.type==='sale') ? (edited?'CREDIT (UPDATED)':'CREDIT RECORDED')
+    : (edited?'PAID (UPDATED)':'PAID');
   header(document,{store:sale.invoice.name,contacts:[sale.invoice.address,sale.invoice.phone,
     sale.invoice.taxEnabled&&sale.invoice.taxId&&'GSTIN '+sale.invoice.taxId].filter(Boolean).join(' | '),
     title:sale.invoice.taxEnabled?'Tax Invoice':'Sales Invoice',badge:status});
   const buyer=sale.buyer?.name&&(sale.buyer.name+(sale.buyer.mobile?' | ******'+sale.buyer.mobile.slice(-4):''));
-  details(document,{referenceLabel:'INVOICE NUMBER',reference:sale.number,created:date(sale.createdAt,zone),buyer});
-  lineTable(document,sale.items.map(item=>{
-    const unit=item.sellingPrice??item.unitPrice;
-    const savings=Math.max(item.customerSavings||0,item.discount||0);
-    const hasPack=item.sellUnit&&item.sellUnitName&&item.conversion&&item.conversion!==1000;
-    const qtyUnits=Math.max(1,(item.sellQuantity??item.quantity)/1000);
-    const mrpUnit=item.originalUnit||(savings>0?unit+Math.round(savings/qtyUnits):unit);
-    const displayQty=hasPack
-      ?`${(item.sellQuantity??item.quantity)/1000} ${item.sellUnitName} (${item.quantity/1000} ${item.unit||''})`
-      :item.quantity/1000+(item.unit?' '+item.unit:'');
-    const variantLabel=item.variantName||item.variant||'';
-    return {name:[item.name,variantLabel].filter(Boolean).join(' — '),quantity:displayQty,
-      mrp:format(mrpUnit),unitPrice:format(unit),discount:savings>0?format(savings):'—',amount:format(item.net+item.tax),
-      notes:[(item.variantSku||item.sku)&&'SKU '+(item.variantSku||item.sku),item.appliedOffer,mrpUnit>unit&&('MRP '+format(mrpUnit)+' -> Rate '+format(unit)),savings>0&&'Saved '+format(savings),
-        sale.invoice.taxEnabled&&'GST '+format(item.tax)].filter(Boolean).join(' | ')};
-  }));
+  const createdText=edited&&sale.lastEditedAt
+    ? `${date(sale.createdAt,zone)}\nUpdated ${date(sale.lastEditedAt,zone)}`
+    : date(sale.createdAt,zone);
+  details(document,{referenceLabel:'INVOICE NUMBER',reference:sale.number,created:createdText,buyer});
+  if(sale.items.length){
+    lineTable(document,sale.items.map(item=>{
+      const unit=item.sellingPrice??item.unitPrice;
+      const savings=Math.max(item.customerSavings||0,item.discount||0);
+      const hasPack=item.sellUnit&&item.sellUnitName&&item.conversion&&item.conversion!==1000;
+      const qtyUnits=Math.max(1,(item.sellQuantity??item.quantity)/1000);
+      const mrpUnit=item.originalUnit||(savings>0?unit+Math.round(savings/qtyUnits):unit);
+      const displayQty=hasPack
+        ?`${(item.sellQuantity??item.quantity)/1000} ${item.sellUnitName} (${item.quantity/1000} ${item.unit||''})`
+        :item.quantity/1000+(item.unit?' '+item.unit:'');
+      const variantLabel=item.variantName||item.variant||'';
+      return {name:[item.name,variantLabel].filter(Boolean).join(' — '),quantity:displayQty,
+        mrp:format(mrpUnit),unitPrice:format(unit),discount:savings>0?format(savings):'—',amount:format(item.net+item.tax),
+        notes:[(item.variantSku||item.sku)&&'SKU '+(item.variantSku||item.sku),item.appliedOffer,mrpUnit>unit&&('MRP '+format(mrpUnit)+' -> Rate '+format(unit)),savings>0&&'Saved '+format(savings),
+          sale.invoice.taxEnabled&&'GST '+format(item.tax)].filter(Boolean).join(' | ')};
+    }));
+  } else {
+    note(document,'All items from the original bill were removed during the post-billing update.');
+  }
   const discount=sale.items.reduce((sum,item)=>sum+Math.max(item.customerSavings||0,item.discount||0),0);
   const totalBase=sale.items.reduce((sum,item)=>sum+item.quantity,0)/1000;
   const rows=[['Total base quantity',String(totalBase)],['MRP total (before discount)',format(sale.net+discount)],['Total discount saved',format(discount)]];
   if(sale.invoice.taxEnabled)rows.push(['GST',format(sale.tax)]);
-  totals(document,rows,'Invoice total',format(sale.total));
+  totals(document,rows,edited?'Updated invoice total':'Invoice total',format(sale.total));
+  if(edited){
+    const originalTotal=sale.originalBill?.total??sale.total;
+    const adjusted=revisions.reduce((sum,rev)=>sum+(rev.adjustmentAmount||0),0);
+    note(document,`Bill updated: Original completed total ${format(originalTotal)} -> Updated total ${format(sale.total)} (Adjusted ${format(adjusted)})`);
+    for(const rev of revisions){
+      const when=rev.editedAt?date(rev.editedAt,zone):'';
+      const methodLabel=rev.refundMethod?rev.refundMethod.toUpperCase():'ADJUSTMENT';
+      note(document,`Update ${when}: Adjusted ${format(rev.adjustmentAmount||0)} via ${methodLabel}${!customerView&&rev.reason?' | '+rev.reason:''}`);
+      for(const removed of rev.removedItems||[]){
+        const label=[removed.name,removed.variantName||removed.variant].filter(Boolean).join(' — ');
+        const hasRemovedPack=removed.sellUnit&&removed.sellUnitName&&removed.conversion&&removed.conversion!==1000;
+        const removedQtyText=hasRemovedPack
+          ?`${(removed.removedSellQuantity??removed.removedQuantity)/1000} ${removed.sellUnitName}`
+          :`${removed.removedQuantity/1000}${removed.unit?' '+removed.unit:''}`;
+        const statusWord=removed.newQuantity===0?'Removed':'Reduced';
+        note(document,`  • ${statusWord}: ${label} (${removedQtyText}) · -${format(removed.removedAmount||0)}`);
+      }
+    }
+  }
   for(const payment of payments.filter(row=>row.type==='sale')){
     note(document,'Recorded '+payment.method.toUpperCase()+'  '+format(payment.amount)
       +(!customerView&&payment.reference?' | '+payment.reference:''));
   }
-  for(const refund of sale.refunds){
+  for(const refund of sale.refunds||[]){
     note(document,'Refund  '+format(refund.net+refund.tax)+(!customerView&&refund.reason?' | '+refund.reason:''));
   }
   if(sale.invoice.footer)note(document,sale.invoice.footer);

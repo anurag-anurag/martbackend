@@ -8,6 +8,7 @@ import { afterStock } from '../services/stock-movements.js';
 import { notify } from '../notifications.js';
 import * as v from '../validation.js';
 import { viewSale, readSale,saleContactPaths } from '../services/billing.js';
+import { editCompletedSale } from '../services/bill-edit.js';
 import { checkout } from '../services/checkout.js';
 import { paymentMethods,whatsappAvailability,whatsappConfigured } from '../services/whatsapp.js';
 
@@ -73,4 +74,31 @@ export const getSale = async (req,res) => {
 export const downloadInvoice = async (req,res) => {
   const row = await readSale(req);
   renderInvoice(res, row, await Payment.find({ sale: row._id }).lean(), req.app.get('zone'));
+};
+
+export const editSale = async (req, res) => {
+  const id = v.validate(v.id, req.params.id);
+  const data = v.validate(v.billEdit, req.body);
+  const result = await editCompletedSale(id, data, req.user);
+  if (result.products.length) {
+    await afterStock(req, result.products);
+    const amount = new Intl.NumberFormat('en-IN', {
+      style: 'currency',
+      currency: result.sale.invoice?.currency || 'INR',
+    }).format((result.revision?.adjustmentAmount || 0) / 100);
+    await notify(req.app.get('io'), {
+      key: 'bill-edit:' + data.key,
+      kind: 'bill-edit',
+      title: 'Bill updated',
+      message: [result.sale.number, `Adjusted ${amount}`].join(' · '),
+      invoiceNumber: result.sale.number,
+      roles: SALES,
+    }).catch(reportFailure('bill edit notification'));
+  }
+  const fresh = await Sale.findById(id).populate(saleContactPaths).lean();
+  const payments = await Payment.find({ sale: id }).lean();
+  res.status(result.products.length ? 200 : 200).json({
+    ...viewSale(fresh, req.user, await whatsappAvailability(req.app.get('whatsappConfig'))),
+    payments,
+  });
 };

@@ -1380,4 +1380,65 @@ test('multi-unit selling, pack conversion, sealed packs, quantity rules, POS sca
   const updatedLotion = (await ownerClient.get('/api/v1/admin/products/item/' + lotion._id).expect(200)).body;
   assert.equal(updatedLotion.stock['100-ml'], 4000);
   assert.equal(updatedLotion.stock['400-ml'], 1000);
+
+  // Edit completed sale within 24 hours: remove/reduce item, restore stock, keep originalBill + revision log, regenerate customer bill & PDF
+  const editProd = (await ownerClient.post('/api/v1/admin/products').send({
+    name: 'Editable Face Wash',
+    category: lotion.category,
+    unit: 'piece',
+    price: 15000,
+    mrp: 15000,
+    tax: 0,
+    opening: { quantity: 5000 },
+  }).expect(201)).body;
+  const guestCustomer = await Customer.findOne({ email: guest.email }).lean();
+  const multiSale = (await ownerClient.post('/api/v1/admin/sales').send({
+    key: randomUUID(),
+    customer: guestCustomer._id.toString(),
+    items: [
+      { product: lotion._id, variant: '100-ml', quantity: 2000 },
+      { product: editProd._id, quantity: 2000 },
+    ],
+    payments: [{ method: 'cash', amount: 66000 }],
+  }).expect(201)).body;
+  assert.equal(multiSale.editable, true);
+
+  const editedSale = (await ownerClient.patch('/api/v1/admin/sales/' + multiSale._id).send({
+    key: randomUUID(),
+    reason: 'Customer dropped 1 pack and removed face wash',
+    refundMethod: 'cash',
+    items: [
+      { index: 0, quantity: 1000 },
+      { index: 1, quantity: 0 },
+    ],
+  }).expect(200)).body;
+  assert.equal(editedSale.total, 18000);
+  assert.equal(editedSale.originalBill.total, 66000);
+  assert.equal(editedSale.originalBill.items.length, 2);
+  assert.equal(editedSale.items.length, 1);
+  assert.equal(editedSale.revisions.length, 1);
+  assert.equal(editedSale.revisions[0].adjustmentAmount, 48000);
+  assert.equal(editedSale.revisions[0].removedItems.length, 2);
+
+  const restoredLotion = (await ownerClient.get('/api/v1/admin/products/item/' + lotion._id).expect(200)).body;
+  const restoredFaceWash = (await ownerClient.get('/api/v1/admin/products/item/' + editProd._id).expect(200)).body;
+  assert.equal(restoredLotion.stock['100-ml'], 3000);
+  assert.equal(restoredFaceWash.stock.base, 5000);
+
+  const custBillDetail = (await guestClient.get('/api/v1/customer/invoices/' + multiSale._id).expect(200)).body;
+  assert.equal(custBillDetail.status, 'Paid (Updated)');
+  assert.equal(custBillDetail.originalTotal, 66000);
+  assert.equal(custBillDetail.total, 18000);
+  assert.equal(custBillDetail.removedItems.length, 2);
+  const custPdf = await guestClient.get('/api/v1/customer/invoices/' + multiSale._id + '/invoice.pdf').expect(200);
+  assert.match(custPdf.headers['content-type'], /application\/pdf/);
+
+  // Backdate creation > 24h and verify editing is strictly locked
+  await Sale.updateOne({ _id: multiSale._id }, { $set: { createdAt: new Date(Date.now() - 25 * 3600 * 1000) } });
+  await ownerClient.patch('/api/v1/admin/sales/' + multiSale._id).send({
+    key: randomUUID(),
+    reason: 'Too late',
+    refundMethod: 'cash',
+    items: [{ index: 0, quantity: 0 }],
+  }).expect(403);
 });

@@ -3,6 +3,7 @@ import { requireThat } from '../domain.js';
 import { keepInvoiceSafe } from '../receipts.js';
 import * as v from '../validation.js';
 import { internationalMobile } from '../../Shared/whatsapp.mjs';
+import { billEditDeadline, isBillEditable } from './bill-edit.js';
 import { deliveryView } from './whatsapp.js';
 
 export const saleContactPaths=[{path:'customer',select:'name phone'},{path:'request',select:'contact'}];
@@ -16,7 +17,12 @@ export function viewSale(data,user,availability) {
   if(data.request?._id)visible.request=data.request._id;
   delete visible.whatsapp;
   delete visible.billDevice;
-  return {...visible,delivery:deliveryView(data,availability)};
+  return {
+    ...visible,
+    editable: isBillEditable(data),
+    editDeadline: billEditDeadline(data),
+    delivery:deliveryView(data,availability),
+  };
 }
 
 export const readSale = async (req,contacts=false) => {
