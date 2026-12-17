@@ -1,12 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { setServers } from 'node:dns';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import mongoose from 'mongoose';
 import { ADMIN_APK_NAME, ADMIN_RELEASE_BUCKET } from '../src/routes/admin-application.js';
-import '../src/config/environment.js';
+import { getConfig } from '../src/config/environment.js';
 
 const [, , fileArg, ...notes] = process.argv;
 if (!fileArg || !process.env.JAVA_HOME || !process.env.ANDROID_HOME || !process.env.MONGODB_URI) {
@@ -32,7 +33,9 @@ const release = { versionCode: Number(manifest[1]), versionName: manifest[2], mi
   fileSizeBytes: size.size, notes: notes.map(note => note.trim().slice(0, 240)).filter(Boolean).slice(0, 12) };
 if (!Number.isSafeInteger(release.versionCode) || release.versionCode < 1) throw new Error('Invalid version code.');
 
-await mongoose.connect(process.env.MONGODB_URI, { autoCreate: false, autoIndex: false, serverSelectionTimeoutMS: 12000 });
+const config = getConfig();
+if (config.MONGODB_DNS_SERVERS.length) setServers(config.MONGODB_DNS_SERVERS);
+await mongoose.connect(config.MONGODB_URI, { autoCreate: false, autoIndex: false, serverSelectionTimeoutMS: 12000 });
 try {
   const db = mongoose.connection.db;
   const bucket = new mongoose.mongo.GridFSBucket(db, { bucketName: ADMIN_RELEASE_BUCKET });
