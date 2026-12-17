@@ -37,7 +37,7 @@ export function quoteSignature(items) {
   return fingerprint(items.map(item=>[String(item.product),item.variant||'',item.sellUnit||'',item.sellQuantity??item.quantity,item.quantity,item.unitPrice,item.sellingPrice,item.originalUnit,item.total,item.tax]).sort((a,b)=>String(a[0]+a[1]+a[2]).localeCompare(String(b[0]+b[1]+b[2]))));
 }
 export async function quoteItems(items,taxEnabled,{session,zone,policy}={}) {
-  const rows=await Product.find({_id:{$in:items.map(item=>item.product)},status:'active'}).select('name price tax mrp discount pricingMode offerTitle offerStart offerEnd unit variants variantsEnabled variantType variantSelectionRequired images multiUnitEnabled autoPackPricing quantityOffersEnabled sealedPackTracking sellingUnits quantityRules unitSettings category subcategory').session(session||null).lean();
+  const rows=await Product.find({_id:{$in:items.map(item=>item.product)},status:'active'}).select('name price tax mrp previousMrp mrpUpdatedAt discount pricingMode offerTitle offerStart offerEnd unit variants variantsEnabled variantType variantSelectionRequired images multiUnitEnabled autoPackPricing quantityOffersEnabled sealedPackTracking sellingUnits quantityRules unitSettings category subcategory').session(session||null).lean();
   const byId=new Map((await augment(rows)).map(row=>[String(row._id),row]));
   const unitPolicy=policy||unitPolicyOf(await StoreSettings.findOne({key:'store'}).session(session||null).lean());
   const day=retailDay(new Date(),zone);

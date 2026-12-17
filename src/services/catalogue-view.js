@@ -1,5 +1,5 @@
 import { GenerationJob } from '../models/generation-job.js';
-import { priceLine,retailDay } from '../../Shared/pricing.mjs';
+import { applyBatchMrpToProduct, priceLine,retailDay } from '../../Shared/pricing.mjs';
 import { createCatalogueRanker,normalizeSearch } from '../../Shared/catalogue-search.mjs';
 import mongoose from 'mongoose';
 import { Product,InventoryBatch } from '../models.js';
@@ -22,10 +22,11 @@ function stockProbeStages(lookup) {
   ];
 }
 function batchDetails(lookup) {
-  return {$lookup:{...lookup,pipeline:[...lookup.pipeline,{$project:{variant:1,quantity:1,packs:1}}],as:'batches'}};
+  return {$lookup:{...lookup,pipeline:[...lookup.pipeline,{$project:{variant:1,quantity:1,packs:1,mrp:1,price:1,expiresAt:1,createdAt:1}}],as:'batches'}};
 }
 function exposed(product,policy,unitPolicy,day,processing) {
-  const {batches,...row}=product;
+  const {batches,...rawRow}=product;
+  const row=applyBatchMrpToProduct(rawRow,batches||[]);
   delete row.out;
   delete row.effective;
   delete row.offerPercent;
@@ -51,7 +52,7 @@ function exposed(product,policy,unitPolicy,day,processing) {
   row.available=Object.entries(stock).filter(([vk])=>!archivedKeys.has(vk)).reduce((sum,[,q])=>sum+q,0);
   row.variants=(row.variants||[]).filter(v=>!v.archived&&v.active!==false);
   if (!policy.prices) {
-    for(const key of ['price','mrp','discount','tax','offerTitle','offerStart','offerEnd'])delete row[key];
+    for(const key of ['price','mrp','previousMrp','mrpUpdatedAt','mrpUpdate','mrpUpdateByVariant','batchTiers','discount','tax','offerTitle','offerStart','offerEnd'])delete row[key];
     row.variants=row.variants?.map(({price:_price,mrp:_mrp,...variant})=>variant) || [];
     row.sellingUnits=row.sellingUnits?.map(({key,name,nameHi,conversion,barcode,autoConvert,active})=>({key,name,nameHi,conversion,barcode,autoConvert,active})) || [];
     row.quantityRules=[];

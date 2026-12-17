@@ -80,6 +80,8 @@ export const Product = model(
     purchasePrice: integer(),
     price: integer(req),
     mrp: integer(),
+    previousMrp: integer({ default: undefined }),
+    mrpUpdatedAt: Date,
     pricingMode:str({enum:['selling']}),offerTitle:str(),offerStart:str(),offerEnd:str(),
     inOffer: { type: Boolean, default: false },
     discount: integer({ max: 10000 }),

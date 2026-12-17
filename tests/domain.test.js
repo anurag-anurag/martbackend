@@ -1,5 +1,5 @@
 import {indianMobile,maskedMobile} from '../Shared/shopping.mjs';
-import {priceLine, packMetrics, offerHint, VARIANT_TYPES, variantTypeSlug, variantTypeLabel, variantSkuPrefix, activeProductVariants, defaultSelectableVariantKey, effectiveStockVariant, hasIndividualVariantStock, hasMultiAttributes, isPhotoVariantProduct, productActiveSellingUnits, requiresVariantSelection, normalizeVariantSnapshot, formatVariantDetails} from '../Shared/pricing.mjs';
+import {applyBatchMrpToProduct, priceLine, productForRemainingCart, packMetrics, offerHint, VARIANT_TYPES, variantTypeSlug, variantTypeLabel, variantSkuPrefix, activeProductVariants, defaultSelectableVariantKey, effectiveStockVariant, hasIndividualVariantStock, hasMultiAttributes, isPhotoVariantProduct, productActiveSellingUnits, requiresVariantSelection, normalizeVariantSnapshot, formatVariantDetails} from '../Shared/pricing.mjs';
 import { PassThrough } from 'node:stream';
 import { writeInvoiceTo, renderShoppingSummary } from '../src/services/invoices.js';
 import {feedbackOf,isQuiet} from '../Shared/feedback.mjs';
@@ -9,7 +9,7 @@ import { getConfig } from '../src/config.js';
 import { internationalMobile,whatsappChatLink } from '../Shared/whatsapp.mjs';
 import { dateKey,escapeRegex,invoiceCode,lineCost,lineTotals,localDayStart,prorate,share,summary,windowOf } from '../src/domain.js';
 import { formatSku, parseSgsSequence, assignVariantSkus } from '../src/services/sku.js';
-import { product as productSchema } from '../src/validators/retail.js';
+import { product as productSchema, stock as stockMovementSchema, bulkVariantStock as bulkVariantSchema } from '../src/validators/retail.js';
 import { BILL_EDIT_WINDOW_MS, isBillEditable } from '../src/services/bill-edit.js';
 import { customerBill } from '../src/services/customer-bills.js';
 import { splitSpeechChunks } from '../src/services/speech.js';
@@ -719,4 +719,85 @@ test('24-hour bill edit window, customer bill summary, and updated invoice PDF r
   writeInvoiceTo(stream, activeSale, [{ type: 'sale', method: 'cash', amount: 18000 }], 'Asia/Kolkata', { customerView: true });
   const pdfBuf = await pdfDone;
   assert.ok(pdfBuf.subarray(0, 5).toString('utf8').startsWith('%PDF-'));
+});
+
+test('FIFO batch MRP sells older ₹200 stock before ₹300 batch and stock validator allows omitted reason', () => {
+  const parsedMovement = stockMovementSchema.parse({
+    product: '507f1f77bcf86cd799439011',
+    type: 'stock-in',
+    direction: 'in',
+    quantity: 5000,
+    batchMrp: 30000,
+    batchPrice: 28500,
+    mrpAction: 'fifo-new',
+  });
+  assert.equal(parsedMovement.reason, '');
+  assert.equal(parsedMovement.mrpAction, 'fifo-new');
+
+  const now = Date.UTC(2026, 11, 17, 10, 0, 0);
+  const oldBatch = { variant: '', quantity: 5000, mrp: 20000, price: 19000, createdAt: new Date(now - 5 * 86400000) };
+  const newBatch = { variant: '', quantity: 10000, mrp: 30000, price: 28500, createdAt: new Date(now - 60000) };
+  const baseProduct = { _id: '507f1f77bcf86cd799439011', name: 'Cream', price: 19000, mrp: 20000, pricingMode: 'selling', unit: 'piece' };
+
+  const whileOldRemains = applyBatchMrpToProduct(baseProduct, [newBatch, oldBatch], now);
+  assert.equal(whileOldRemains.mrp, 20000);
+  assert.equal(whileOldRemains.price, 19000);
+  assert.equal(whileOldRemains.mrpUpdate?.hasPendingMrp, true);
+  assert.equal(whileOldRemains.mrpUpdate?.currentMrp, 20000);
+  assert.equal(whileOldRemains.mrpUpdate?.upcomingMrp, 30000);
+  assert.equal(whileOldRemains.mrpUpdate?.currentQty, 5000);
+
+  // Buying 2 pcs uses batch 1 rate (2 * 190 = 380), buying 5 pcs splits FIFO across batch 1 (2 * 190) + batch 2 (3 * 285)
+  const twoPcsQuote = priceLine(whileOldRemains, '', 2000, 0, 0);
+  assert.equal(twoPcsQuote.net, 38000);
+  assert.equal(twoPcsQuote.batchSplits, undefined);
+
+  const batchedSoap = {
+    ...baseProduct,
+    price: 4000,
+    mrp: 5000,
+    batchTiers: {
+      base: [
+        { quantity: 2000, mrp: 5000, price: 4000 },
+        { quantity: 3000, mrp: 5500, price: 5500 },
+      ],
+    },
+  };
+  const splitFiveQuote = priceLine(batchedSoap, '', 5000, 0, 0);
+  assert.equal(splitFiveQuote.net, 24500);
+  assert.equal(splitFiveQuote.batchSplits.length, 2);
+  assert.equal(splitFiveQuote.batchSplits[0].subtotal, 8000);
+  assert.equal(splitFiveQuote.batchSplits[1].subtotal, 16500);
+
+  // Remaining-cart projection keeps ₹40 while old batch remains in bag and switches to ₹55 once 2 pcs are added
+  assert.equal(priceLine(productForRemainingCart(batchedSoap, '', 1000), '', 1000, 0, 0).net, 4000);
+  const nextAtTwo = productForRemainingCart(batchedSoap, '', 2000);
+  assert.equal(nextAtTwo.price, 5500);
+  assert.equal(nextAtTwo.mrp, 5500);
+  assert.equal(priceLine(nextAtTwo, '', 1000, 0, 0).net, 5500);
+
+  const afterOldSoldOut = applyBatchMrpToProduct(
+    { ...baseProduct, price: 28500, mrp: 30000, previousMrp: 20000, mrpUpdatedAt: new Date(now) },
+    [newBatch],
+    now + 1000,
+  );
+  assert.equal(afterOldSoldOut.mrp, 30000);
+  assert.equal(afterOldSoldOut.price, 28500);
+  assert.equal(afterOldSoldOut.mrpUpdate, undefined);
+
+  const afterOneWeek = applyBatchMrpToProduct(baseProduct, [newBatch, oldBatch], now + 8 * 86400000);
+  assert.equal(afterOneWeek.mrpUpdate, undefined);
+  assert.equal(afterOneWeek.batchTiers.base.length, 2);
+
+  const parsedBulk = bulkVariantSchema.parse({
+    product: '507f1f77bcf86cd799439011',
+    mode: 'set',
+    convertBase: true,
+    entries: [
+      { variant: 'coral', quantity: 16000 },
+      { variant: 'nude', quantity: 16000 },
+    ],
+  });
+  assert.equal(parsedBulk.convertBase, true);
+  assert.equal(parsedBulk.entries.length, 2);
 });

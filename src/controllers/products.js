@@ -27,9 +27,34 @@ export const searchCatalogue=async (req,res)=>{
 };
 export const getCatalogueProduct=async (req,res)=>res.json(await catalogueItem(v.validate(v.id,req.params.id),req.experience,req.app.get('zone'),req.unitPolicy));
 
+function buildAdminSearchFilter(rawQuery = '') {
+  const q = String(rawQuery || '').trim();
+  if (!q) return {};
+  const basic = ['sku','scanCodes','name','nameHi','brand','tags','searchKeywords'].map(field => ({
+    [field]: { $regex: escapeRegex(q), $options: 'i' },
+  }));
+  const compact = q.replace(/[\s\-_]+/g, '');
+  if (compact.length >= 2) {
+    const fuzzySkuPattern = compact.split('').map(ch => escapeRegex(ch)).join('[\\s\\-_]*');
+    basic.push({ sku: { $regex: fuzzySkuPattern, $options: 'i' } });
+    basic.push({ scanCodes: { $regex: fuzzySkuPattern, $options: 'i' } });
+  }
+  const tokens = q.split(/\s+/).filter(token => token.length >= 2);
+  if (tokens.length > 1) {
+    basic.push({
+      $and: tokens.map(token => ({
+        $or: ['name','nameHi','brand','sku','tags'].map(field => ({
+          [field]: { $regex: escapeRegex(token), $options: 'i' },
+        })),
+      })),
+    });
+  }
+  return { $or: basic };
+}
+
 export const listProducts = async (req, res) => {
   const data = v.validate(querySchema, req.query);
-  const filter = data.q ? { $or: ['sku','scanCodes','name','nameHi','brand','tags','searchKeywords'].map(field => ({ [field]: { $regex: escapeRegex(data.q), $options: 'i' } })) } : {};
+  const filter = data.q ? buildAdminSearchFilter(data.q) : {};
   if (data.category) filter.category = data.category;
   if (data.photos==='only') filter.images={$regex:/^[/]uploads[/].+[.](?:jpg|jpeg|png|webp)$/i};
   if (req.query.status === 'active') filter.status = 'active';
@@ -45,7 +70,20 @@ export const listProducts = async (req, res) => {
     Product.find(filter).select(visible).sort({ name: 1, _id: 1 }).skip((data.page - 1) * data.limit).limit(data.limit).lean(),
     Product.countDocuments(filter),
   ]);
-  res.json({ items: await augment(rows), total });
+  let orderedRows = rows;
+  if (data.q && data.page === 1 && rows.length > 1) {
+    const compactQ = data.q.trim().replace(/[\s\-_]+/g, '').toUpperCase();
+    const scoreRow = (row) => {
+      const skuNorm = String(row.sku || '').replace(/[\s\-_]+/g, '').toUpperCase();
+      if (skuNorm === compactQ) return 0;
+      if ((row.scanCodes || []).some(c => String(c || '').replace(/[\s\-_]+/g, '').toUpperCase() === compactQ)) return 1;
+      if (skuNorm.includes(compactQ)) return 2;
+      if (String(row.name || '').toLowerCase().startsWith(data.q.trim().toLowerCase())) return 3;
+      return 4;
+    };
+    orderedRows = [...rows].sort((a, b) => scoreRow(a) - scoreRow(b));
+  }
+  res.json({ items: await augment(orderedRows), total });
 };
 
 export const getProduct = async (req,res) => {

@@ -490,12 +490,80 @@ export function priceLine(
 
   let retailNet;
   let appliedOffer = unitInfo.offerTitle;
-  const original = divider(unitInfo.originalUnit, sellQuantity, 1000);
-  const gross = unitInfo.isBase && !unitInfo.legacyDirect
+  let original = divider(unitInfo.originalUnit, sellQuantity, 1000);
+  let gross = unitInfo.isBase && !unitInfo.legacyDirect
     ? divider(unitInfo.unitPrice, sellQuantity, 1000)
     : original;
+  let batchSplits;
 
-  if (unitInfo.isBase && !unitInfo.legacyDirect && unitInfo.legacyRate > 0) {
+  const batchTiers = (() => {
+    if (!product?.batchTiers) return null;
+    const directKey = variant || 'base';
+    if (Array.isArray(product.batchTiers[directKey]) && product.batchTiers[directKey].length > 1) {
+      return product.batchTiers[directKey];
+    }
+    if (!variant && !requiresVariantSelection(product) && !product.batchTiers.base?.length) {
+      const defKey = defaultSelectableVariantKey(product);
+      if (defKey && Array.isArray(product.batchTiers[defKey]) && product.batchTiers[defKey].length > 1) {
+        return product.batchTiers[defKey];
+      }
+    }
+    return null;
+  })();
+
+  if (batchTiers && baseQuantity > batchTiers[0].quantity) {
+    let remainingBase = baseQuantity;
+    let totalOriginal = 0;
+    let totalGross = 0;
+    let totalNet = 0;
+    const splits = [];
+    const basePackDenom = batchTiers[0].price > 0 ? batchTiers[0].price : unitInfo.saleUnit;
+    for (let idx = 0; idx < batchTiers.length && remainingBase > 0; idx++) {
+      const tier = batchTiers[idx];
+      const isLast = idx === batchTiers.length - 1;
+      const takeBase = isLast ? remainingBase : Math.min(remainingBase, tier.quantity);
+      if (takeBase <= 0) continue;
+      remainingBase -= takeBase;
+      const tierBasePrice = tier.price >= 0 ? tier.price : unitInfo.saleUnit;
+      const tierBaseMrp = tier.mrp > tierBasePrice ? tier.mrp : tierBasePrice;
+      const sliceSellQty = unitInfo.conversion === 1000 ? takeBase : divider(takeBase, 1000, unitInfo.conversion);
+      let sliceOriginal;
+      let sliceGross;
+      let sliceSale;
+      if (unitInfo.isBase) {
+        sliceOriginal = divider(tierBaseMrp, takeBase, 1000);
+        sliceGross = unitInfo.legacyDirect ? sliceOriginal : divider(tierBasePrice, takeBase, 1000);
+        const baseSale = unitInfo.legacyDirect
+          ? divider(tierBasePrice, takeBase, 1000)
+          : (unitInfo.legacyRate > 0 ? sliceGross - divider(sliceGross, unitInfo.legacyRate, 10000) : sliceGross);
+        sliceSale = baseSale;
+      } else {
+        const packUnitPrice = basePackDenom > 0
+          ? divider(unitInfo.saleUnit, tierBasePrice, basePackDenom)
+          : unitInfo.saleUnit;
+        const packMrpUnit = basePackDenom > 0
+          ? divider(unitInfo.originalUnit, tierBaseMrp, basePackDenom)
+          : unitInfo.originalUnit;
+        sliceSale = divider(packUnitPrice, sliceSellQty, 1000);
+        sliceOriginal = Math.max(sliceSale, divider(packMrpUnit, sliceSellQty, 1000));
+        sliceGross = sliceOriginal;
+      }
+      totalOriginal += sliceOriginal;
+      totalGross += sliceGross;
+      totalNet += sliceSale;
+      splits.push({
+        quantity: takeBase,
+        sellQuantity: sliceSellQty,
+        price: unitInfo.isBase ? tierBasePrice : (sliceSellQty > 0 ? divider(sliceSale, 1000, sliceSellQty) : tierBasePrice),
+        mrp: unitInfo.isBase ? tierBaseMrp : (sliceSellQty > 0 ? divider(sliceOriginal, 1000, sliceSellQty) : tierBaseMrp),
+        subtotal: sliceSale,
+      });
+    }
+    original = totalOriginal;
+    gross = totalGross;
+    retailNet = totalNet;
+    if (splits.length > 1) batchSplits = splits;
+  } else if (unitInfo.isBase && !unitInfo.legacyDirect && unitInfo.legacyRate > 0) {
     retailNet = gross - divider(gross, unitInfo.legacyRate, 10000);
   } else if (isWholeSell) {
     const solved = solveQuantityOffers({ product, unitInfo, wholeQty, day, policy });
@@ -535,6 +603,7 @@ export function priceLine(
     sellQuantity,
     baseQuantity,
     conversion: unitInfo.conversion,
+    ...(batchSplits ? { batchSplits } : {}),
     appliedOffer: savings > 0 ? appliedOffer : undefined,
     offerTitle: savings > 0 ? (appliedOffer || unitInfo.offerTitle) : undefined,
     offerEnd: unitInfo.offerEnd,
@@ -646,4 +715,184 @@ export function formatVariantDetails(item, { includeSku = false } = {}) {
     color,
     sku,
   };
+}
+
+const MRP_NOTICE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function sortBatchesFifo(batches = []) {
+  return [...batches]
+    .filter(batch => (batch?.quantity || 0) > 0)
+    .sort(
+      (a, b) =>
+        ((a.expiresAt ? +new Date(a.expiresAt) : Infinity) - (b.expiresAt ? +new Date(b.expiresAt) : Infinity))
+        || ((a.createdAt ? +new Date(a.createdAt) : 0) - (b.createdAt ? +new Date(b.createdAt) : 0)),
+    );
+}
+
+function summarizeBatchQueue(sorted, fallbackMrp, fallbackPrice, previousMrp, mrpUpdatedAt, now = Date.now()) {
+  const first = sorted[0];
+  const currentMrp = Number.isSafeInteger(first?.mrp) && first.mrp > 0 ? first.mrp : (Number.isSafeInteger(fallbackMrp) ? fallbackMrp : 0);
+  const currentPrice = Number.isSafeInteger(first?.price) && first.price >= 0 ? first.price : (Number.isSafeInteger(fallbackPrice) ? fallbackPrice : currentMrp);
+  if (!sorted.length) {
+    return { currentMrp, currentPrice, mrpUpdate: null };
+  }
+  const differing = sorted.find(batch => {
+    const bMrp = Number.isSafeInteger(batch.mrp) && batch.mrp > 0 ? batch.mrp : currentMrp;
+    const bPrice = Number.isSafeInteger(batch.price) && batch.price >= 0 ? batch.price : currentPrice;
+    return bMrp !== currentMrp || (batch.mrp != null && bPrice !== currentPrice);
+  });
+  if (!differing) {
+    // All old-MRP stock is sold out; suppress notifications cleanly
+    return { currentMrp, currentPrice, mrpUpdate: null };
+  }
+  const updatedAt = differing.createdAt || mrpUpdatedAt || null;
+  const noticeWithinWeek = !updatedAt || (now - +new Date(updatedAt)) <= MRP_NOTICE_WINDOW_MS;
+  if (!noticeWithinWeek) {
+    return { currentMrp, currentPrice, mrpUpdate: null };
+  }
+  const currentQty = sorted
+    .filter(batch => (Number.isSafeInteger(batch.mrp) && batch.mrp > 0 ? batch.mrp : currentMrp) === currentMrp)
+    .reduce((sum, batch) => sum + (batch.quantity || 0), 0);
+  const totalQty = sorted.reduce((sum, batch) => sum + (batch.quantity || 0), 0);
+  const upcomingMrp = Number.isSafeInteger(differing.mrp) && differing.mrp > 0 ? differing.mrp : currentMrp;
+  const upcomingPrice = Number.isSafeInteger(differing.price) && differing.price >= 0 ? differing.price : currentPrice;
+  return {
+    currentMrp,
+    currentPrice,
+    mrpUpdate: {
+      hasPendingMrp: true,
+      recentlyUpdated: false,
+      currentMrp,
+      currentPrice,
+      currentQty,
+      totalQty,
+      upcomingMrp,
+      upcomingPrice,
+      upcomingQty: differing.quantity || 0,
+      updatedAt,
+    },
+  };
+}
+
+function buildMergedTiers(sorted, fallbackMrp, fallbackPrice) {
+  const merged = [];
+  for (const batch of sorted) {
+    const qtyVal = batch.quantity || 0;
+    if (qtyVal <= 0) continue;
+    const bPrice = Number.isSafeInteger(batch.price) && batch.price >= 0 ? batch.price : (Number.isSafeInteger(fallbackPrice) ? fallbackPrice : 0);
+    const bMrp = Number.isSafeInteger(batch.mrp) && batch.mrp > 0 ? Math.max(batch.mrp, bPrice) : Math.max(fallbackMrp || 0, bPrice);
+    const prev = merged[merged.length - 1];
+    if (prev && prev.mrp === bMrp && prev.price === bPrice) {
+      prev.quantity += qtyVal;
+    } else {
+      merged.push({ quantity: qtyVal, mrp: bMrp, price: bPrice });
+    }
+  }
+  return merged;
+}
+
+export function applyBatchMrpToProduct(product, batches = [], now = Date.now()) {
+  if (!product) return product;
+  const byVariant = new Map();
+  for (const batch of batches || []) {
+    if (!batch || (batch.quantity || 0) <= 0) continue;
+    const vk = batch.variant || '';
+    if (!byVariant.has(vk)) byVariant.set(vk, []);
+    byVariant.get(vk).push(batch);
+  }
+  const next = { ...product };
+  const batchTiers = Object.create(null);
+  const baseSorted = sortBatchesFifo(byVariant.get('') || []);
+  const baseSummary = summarizeBatchQueue(baseSorted, product.mrp, product.price, product.previousMrp, product.mrpUpdatedAt, now);
+  if (baseSorted.length > 0 && (baseSorted[0].mrp != null || baseSorted[0].price != null)) {
+    if (baseSummary.currentMrp > 0) next.mrp = baseSummary.currentMrp;
+    if (baseSummary.currentPrice >= 0) next.price = baseSummary.currentPrice;
+    if (next.pricingMode === 'selling') {
+      next.discount = next.mrp > next.price && next.mrp > 0
+        ? divider(next.mrp - next.price, 10000, next.mrp)
+        : 0;
+    }
+  }
+  const baseMerged = buildMergedTiers(baseSorted, product.mrp, product.price);
+  if (baseMerged.length > 1) batchTiers.base = baseMerged;
+  let topMrpUpdate = baseSummary.mrpUpdate;
+  if (Array.isArray(product.variants) && product.variants.length) {
+    const mrpUpdateByVariant = Object.create(null);
+    next.variants = product.variants.map(variant => {
+      const vSorted = sortBatchesFifo(byVariant.get(variant.key) || []);
+      if (!vSorted.length) return variant;
+      const fallbackMrp = Number.isSafeInteger(variant.mrp) && variant.mrp > 0 ? variant.mrp : next.mrp;
+      const fallbackPrice = Number.isSafeInteger(variant.price) && variant.price >= 0 ? variant.price : next.price;
+      const vSummary = summarizeBatchQueue(vSorted, fallbackMrp, fallbackPrice, product.previousMrp, product.mrpUpdatedAt, now);
+      const vMerged = buildMergedTiers(vSorted, fallbackMrp, fallbackPrice);
+      if (vMerged.length > 1) batchTiers[variant.key] = vMerged;
+      if (vSummary.mrpUpdate) {
+        mrpUpdateByVariant[variant.key] = vSummary.mrpUpdate;
+        if (!topMrpUpdate) topMrpUpdate = vSummary.mrpUpdate;
+      }
+      if (vSorted[0].mrp == null && vSorted[0].price == null) return variant;
+      return {
+        ...variant,
+        ...(vSummary.currentMrp > 0 ? { mrp: vSummary.currentMrp } : {}),
+        ...(vSummary.currentPrice >= 0 ? { price: vSummary.currentPrice } : {}),
+      };
+    });
+    if (Object.keys(mrpUpdateByVariant).length) next.mrpUpdateByVariant = mrpUpdateByVariant;
+  }
+  if (Object.keys(batchTiers).length) next.batchTiers = batchTiers;
+  if (topMrpUpdate) next.mrpUpdate = topMrpUpdate;
+  return next;
+}
+
+export function productForRemainingCart(product, variant = '', consumedBaseQty = 0) {
+  if (!product || !consumedBaseQty || consumedBaseQty <= 0 || !product.batchTiers) return product;
+  const directKey = variant || 'base';
+  let tierKey = Array.isArray(product.batchTiers[directKey]) && product.batchTiers[directKey].length ? directKey : '';
+  if (!tierKey && !variant && !requiresVariantSelection(product) && !product.batchTiers.base?.length) {
+    const defKey = defaultSelectableVariantKey(product);
+    if (defKey && Array.isArray(product.batchTiers[defKey]) && product.batchTiers[defKey].length) {
+      tierKey = defKey;
+    }
+  }
+  if (!tierKey) return product;
+  const tiers = product.batchTiers[tierKey];
+  let rem = consumedBaseQty;
+  const remainingTiers = [];
+  for (let i = 0; i < tiers.length; i++) {
+    const tier = tiers[i];
+    if (rem >= tier.quantity) {
+      rem -= tier.quantity;
+      continue;
+    }
+    remainingTiers.push({ ...tier, quantity: tier.quantity - rem });
+    rem = 0;
+  }
+  if (!remainingTiers.length) {
+    remainingTiers.push({ ...tiers[tiers.length - 1] });
+  }
+  const head = remainingTiers[0];
+  const next = {
+    ...product,
+    batchTiers: {
+      ...product.batchTiers,
+      [tierKey]: remainingTiers,
+    },
+  };
+  if (tierKey === 'base' || (!variant && tierKey !== 'base')) {
+    if (head.mrp > 0) next.mrp = head.mrp;
+    if (head.price >= 0) next.price = head.price;
+    if (next.pricingMode === 'selling') {
+      next.discount = next.mrp > next.price && next.mrp > 0
+        ? divider(next.mrp - next.price, 10000, next.mrp)
+        : 0;
+    }
+  }
+  if (Array.isArray(next.variants) && tierKey !== 'base') {
+    next.variants = next.variants.map(v =>
+      v.key === tierKey
+        ? { ...v, ...(head.mrp > 0 ? { mrp: head.mrp } : {}), ...(head.price >= 0 ? { price: head.price } : {}) }
+        : v,
+    );
+  }
+  return next;
 }

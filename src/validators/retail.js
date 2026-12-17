@@ -165,7 +165,9 @@ export const batchFields = {
 };
 export const stock = item.extend({
   type: z.enum(['stock-in','stock-out','adjustment','damage','expiry','supplier-return','opening']),
-  direction: z.enum(['in','out']).default('in'), reason: required(400), unitCost: money.optional(), batchId: id.optional(),
+  direction: z.enum(['in','out']).default('in'), reason: string(400).optional().default(''), unitCost: money.optional(), batchId: id.optional(),
+  batchMrp: money.optional(), batchPrice: money.optional(),
+  mrpAction: z.enum(['keep-old', 'fifo-new', 'replace-all']).optional(),
   packs: packCountSchema, ...batchFields,
 }).strict();
 export const openPack = z.object({
@@ -175,6 +177,26 @@ export const openPack = z.object({
   count: z.number().int().min(1).max(100_000),
   batchId: id.optional(),
   reason: string(400).optional(),
+}).strict();
+export const applyBatchMrp = z.object({
+  product: id,
+  variant: string(40).default(''),
+  mrp: money.positive(),
+  price: money.optional(),
+  scope: z.enum(['all-batches', 'pending-batches']).default('all-batches'),
+}).strict();
+export const bulkVariantStock = z.object({
+  product: id,
+  mode: z.enum(['set', 'delta']).default('set'),
+  convertBase: z.boolean().default(false),
+  entries: z.array(z.object({
+    variant: string(40).default(''),
+    quantity: z.number().int().min(-100_000_000).max(100_000_000),
+    batchMrp: money.optional(),
+    batchPrice: money.optional(),
+  }).strict()).min(1).max(60),
+  mrpAction: z.enum(['keep-old', 'fifo-new', 'replace-all']).optional(),
+  ...batchFields,
 }).strict();
 export const supplier = z.object({ name: required(), contact: string().optional(), email: email.or(z.literal('')).optional(),
   phone: string(45).optional(), address: string(600).optional(), taxId: string(30).optional(), active: z.boolean().optional(),

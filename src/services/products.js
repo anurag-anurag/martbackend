@@ -1,4 +1,4 @@
-import { divider } from '../../Shared/pricing.mjs';
+import { applyBatchMrpToProduct, divider } from '../../Shared/pricing.mjs';
 import { z } from 'zod';
 import { Category, InventoryBatch, Product, Purchase, Sale, StoreSettings, Supplier } from '../models.js';
 import { audit, transaction } from '../db.js';
@@ -7,7 +7,7 @@ import * as v from '../validation.js';
 import { allocateNextSku, assignVariantSkus, ensureSkuCounter, syncSkuCounterFor } from './sku.js';
 import { addStock, removeStock } from './stock-movements.js';
 
-export const activeProductFields = 'sku barcode scanCodes name nameHi category subcategory brand description tags searchKeywords images modelPath modelSource modelIllustrative spinImages unit netQuantity netUnit price mrp discount pricingMode offerTitle offerStart offerEnd inOffer tax variantsEnabled variantType sameVariantPrice variantSpecificUnits variantAttributes variantSelectionRequired variantSeq variants multiUnitEnabled autoPackPricing quantityOffersEnabled sealedPackTracking sellingUnits quantityRules unitSettings status featured newArrival sold createdAt';
+export const activeProductFields = 'sku barcode scanCodes name nameHi category subcategory brand description tags searchKeywords images modelPath modelSource modelIllustrative spinImages unit netQuantity netUnit price mrp previousMrp mrpUpdatedAt discount pricingMode offerTitle offerStart offerEnd inOffer tax variantsEnabled variantType sameVariantPrice variantSpecificUnits variantAttributes variantSelectionRequired variantSeq variants multiUnitEnabled autoPackPricing quantityOffersEnabled sealedPackTracking sellingUnits quantityRules unitSettings status featured newArrival sold createdAt';
 
 export const fields = ['sku','barcode','name','nameHi','category','subcategory','brand','description','tags','searchKeywords','unit','netQuantity','netUnit','purchasePrice','price','mrp','discount','pricingMode','offerTitle','offerStart','offerEnd','inOffer','tax','threshold','supplier','status','featured','newArrival','images','variantsEnabled','variantType','sameVariantPrice','variantSpecificUnits','variantAttributes','variantSelectionRequired','variants','multiUnitEnabled','autoPackPricing','quantityOffersEnabled','sealedPackTracking','sellingUnits','quantityRules','unitSettings','modelPath','modelIllustrative','spinImages'];
 
@@ -53,7 +53,8 @@ export async function augment(products) {
     product: { $in: ids },
     quantity: { $gt: 0 },
     ...sellableFilter(),
-  }).select('product variant quantity packs').lean();
+  }).select('product variant quantity packs mrp price expiresAt createdAt').lean();
+  const batchesByProduct = new Map();
   const stockMap = new Map();
   const packMap = new Map();
   const unitConvByProduct = new Map(
@@ -64,6 +65,8 @@ export async function augment(products) {
   );
   for (const batch of batches) {
     const key = String(batch.product);
+    if (!batchesByProduct.has(key)) batchesByProduct.set(key, []);
+    batchesByProduct.get(key).push(batch);
     const variantKey = batch.variant || 'base';
     const stock = stockMap.get(key) || Object.create(null);
     stock[variantKey] = (stock[variantKey] || 0) + batch.quantity;
@@ -92,7 +95,7 @@ export async function augment(products) {
     const available = Object.entries(stock)
       .filter(([vk]) => !archivedKeys.has(vk))
       .reduce((total, [, quantity]) => total + quantity, 0);
-    return { ...product, available, stock, packStock };
+    return applyBatchMrpToProduct({ ...product, available, stock, packStock }, batchesByProduct.get(key) || []);
   });
 }
 

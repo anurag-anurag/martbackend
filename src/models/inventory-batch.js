@@ -9,6 +9,8 @@ export const InventoryBatch = model(
     manufacturedAt: Date,
     expiresAt: Date,
     quantity: integer(),
+    mrp: integer({ default: undefined }),
+    price: integer({ default: undefined }),
     packs: { type: [embedded({ unitKey: str(req), count: integer() })], default: undefined },
     purchase: oid("Purchase"),
     supplier: oid("Supplier"),

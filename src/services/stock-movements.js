@@ -92,9 +92,84 @@ export async function addStock(product, line, context) {
   const cost = line.unitCost !== undefined && resolved.sellUnit
     ? lineCost(line.unitCost, resolved.sellQuantity)
     : lineCost(line.unitCost ?? product.purchasePrice, resolved.baseQuantity);
+  const variantKey = line.variant || '';
+  const variantObj = variantKey ? product.variants?.find(v => v.key === variantKey) : null;
+  const oldMrp = (variantObj?.mrp ?? product.mrp) || 0;
+  const oldPrice = (variantObj?.price ?? product.price) || 0;
+  const hasBatchMrpInput = Number.isSafeInteger(line.batchMrp) || Number.isSafeInteger(line.batchPrice);
+  const mrpAction = line.mrpAction || 'fifo-new';
+  let batchMrp = Number.isSafeInteger(line.batchMrp) && line.batchMrp > 0 ? line.batchMrp : undefined;
+  let batchPrice = Number.isSafeInteger(line.batchPrice) && line.batchPrice >= 0 ? line.batchPrice : undefined;
+  if (hasBatchMrpInput && mrpAction !== 'keep-old') {
+    const rawMrp = batchMrp || oldMrp;
+    const nextPrice = batchPrice !== undefined
+      ? batchPrice
+      : (rawMrp !== oldMrp && oldMrp > 0 && oldPrice > 0
+        ? Math.min(rawMrp, divider(oldPrice, rawMrp, oldMrp))
+        : (rawMrp || oldPrice));
+    const nextMrp = Math.max(rawMrp || 0, nextPrice || 0);
+    batchMrp = nextMrp > 0 ? nextMrp : undefined;
+    batchPrice = nextPrice;
+    const existingBatches = await InventoryBatch.find({
+      product: product.id,
+      variant: variantKey,
+      quantity: { $gt: 0 },
+      ...sellableFilter(),
+    }).select('_id quantity mrp price').session(context.session).lean();
+    const oldStockQty = existingBatches.reduce((sum, b) => sum + (b.quantity || 0), 0);
+    const changed = (nextMrp > 0 && nextMrp !== oldMrp) || nextPrice !== oldPrice;
+    if (changed) {
+      if (mrpAction === 'fifo-new' && oldStockQty > 0) {
+        const untaggedIds = existingBatches.filter(b => b.mrp == null && b.price == null).map(b => b._id);
+        if (untaggedIds.length) {
+          await InventoryBatch.updateMany(
+            { _id: { $in: untaggedIds } },
+            { $set: { ...(oldMrp > 0 ? { mrp: oldMrp } : {}), price: oldPrice } },
+            { session: context.session },
+          );
+        }
+        product.mrpUpdatedAt = new Date();
+      } else {
+        if (mrpAction === 'replace-all' && existingBatches.length) {
+          await InventoryBatch.updateMany(
+            { _id: { $in: existingBatches.map(b => b._id) } },
+            { $set: { ...(batchMrp ? { mrp: batchMrp } : {}), price: batchPrice } },
+            { session: context.session },
+          );
+        }
+        if (variantObj) {
+          if (batchMrp) variantObj.mrp = batchMrp;
+          variantObj.price = batchPrice;
+        } else {
+          if (oldMrp > 0 && batchMrp && oldMrp !== batchMrp) product.previousMrp = oldMrp;
+          if (batchMrp) product.mrp = batchMrp;
+          product.price = batchPrice;
+          if (product.pricingMode === 'selling') {
+            product.discount = product.mrp > product.price && product.mrp > 0
+              ? divider(product.mrp - product.price, 10000, product.mrp)
+              : 0;
+          }
+          product.mrpUpdatedAt = new Date();
+        }
+      }
+      context.mrpNotice = {
+        mode: mrpAction === 'fifo-new' && oldStockQty > 0 ? 'fifo-new' : 'replace-all',
+        productName: product.name,
+        oldMrp: oldMrp || oldPrice,
+        newMrp: batchMrp || batchPrice,
+        newPrice: batchPrice,
+        oldStockQty,
+      };
+    }
+  } else if (mrpAction === 'keep-old' && (oldMrp > 0 || oldPrice > 0)) {
+    batchMrp = oldMrp > 0 ? oldMrp : undefined;
+    batchPrice = oldPrice;
+  }
   const [batch] = await InventoryBatch.create([{
     product: product.id, variant: line.variant, code: line.batch || publicId(), manufacturedAt: line.manufacturedAt, expiresAt: line.expiresAt,
     quantity: resolved.baseQuantity,
+    ...(batchMrp !== undefined ? { mrp: batchMrp } : {}),
+    ...(batchPrice !== undefined ? { price: batchPrice } : {}),
     ...(resolved.packs.length && { packs: resolved.packs }),
     supplier: context.supplier, purchase: context.purchase,
   }], { session: context.session });
@@ -224,6 +299,34 @@ export async function removeStock(product, line, context) {
 
   updateAverage(product);
   if (context.type === 'sale') product.sold += resolved.baseQuantity;
+  const nextActiveBatch = await InventoryBatch.findOne({
+    product: product.id,
+    variant: stockVariant,
+    quantity: { $gt: 0 },
+    ...sellableFilter(),
+  }).sort({ expiresAt: 1, createdAt: 1 }).session(context.session).lean();
+  if (nextActiveBatch && (nextActiveBatch.mrp != null || nextActiveBatch.price != null)) {
+    const activeVar = stockVariant ? product.variants?.find(v => v.key === stockVariant) : null;
+    if (activeVar) {
+      if (nextActiveBatch.mrp > 0) activeVar.mrp = nextActiveBatch.mrp;
+      if (nextActiveBatch.price != null) activeVar.price = nextActiveBatch.price;
+    } else {
+      const priorMrp = product.mrp || product.price || 0;
+      const promotedMrp = nextActiveBatch.mrp > 0 ? nextActiveBatch.mrp : priorMrp;
+      const promotedPrice = nextActiveBatch.price != null ? nextActiveBatch.price : product.price;
+      if (promotedMrp !== priorMrp || promotedPrice !== product.price) {
+        if (priorMrp > 0 && promotedMrp !== priorMrp) product.previousMrp = priorMrp;
+        if (promotedMrp > 0) product.mrp = promotedMrp;
+        product.price = promotedPrice;
+        if (product.pricingMode === 'selling') {
+          product.discount = product.mrp > product.price && product.mrp > 0
+            ? divider(product.mrp - product.price, 10000, product.mrp)
+            : 0;
+        }
+        product.mrpUpdatedAt = new Date();
+      }
+    }
+  }
   await product.save({ session: context.session });
   return {
     cost,

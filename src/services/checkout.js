@@ -1,4 +1,4 @@
-import { normalizeVariantSnapshot, priceLine, requiresVariantSelection, retailDay, variantTypeLabel } from '../../Shared/pricing.mjs';
+import { applyBatchMrpToProduct, normalizeVariantSnapshot, priceLine, requiresVariantSelection, retailDay, variantTypeLabel } from '../../Shared/pricing.mjs';
 import { Customer, InventoryBatch, Payment, Product, Sale, ShoppingRequest, StoreSettings } from '../models.js';
 import { audit, transaction } from '../db.js';
 import { dateKey, fingerprint, invoiceCode, requireThat, sellableFilter } from '../domain.js';
@@ -46,19 +46,23 @@ export async function checkout(data, user, zone, whatsappReady=false) {
     for (const line of data.items) {
       const product = await Product.findOne({ _id: line.product, status: 'active' }).session(session);
       requireThat(product, 422, 'A selected product is no longer active.');
+      const batches = await InventoryBatch.find({ product: product._id, quantity: { $gt: 0 }, ...sellableFilter() })
+        .select('variant quantity mrp price expiresAt createdAt')
+        .session(session)
+        .lean();
       if (!line.variant && product.variants?.some(v => !v.archived && v.active !== false)) {
-        const batches = await InventoryBatch.find({ product: product._id, quantity: { $gt: 0 }, ...sellableFilter() }).select('variant quantity').session(session).lean();
         const stockMap = Object.create(null);
         for (const b of batches) stockMap[b.variant || 'base'] = (stockMap[b.variant || 'base'] || 0) + b.quantity;
         if (requiresVariantSelection({ ...product.toObject(), stock: stockMap })) {
           requireThat(false, 422, 'Please select your preferred ' + variantTypeLabel(product).toLowerCase() + ' for ' + product.name + '.');
         }
       }
-      const matchedVariant = line.variant ? product.variants?.find(v => v.key === line.variant) : null;
-      const variantSnap = normalizeVariantSnapshot(matchedVariant, product);
-      const taxRate = settings.taxEnabled ? product.tax : 0;
+      const pricedProduct = applyBatchMrpToProduct(product.toObject(), batches);
+      const matchedVariant = line.variant ? pricedProduct.variants?.find(v => v.key === line.variant) : null;
+      const variantSnap = normalizeVariantSnapshot(matchedVariant, pricedProduct);
+      const taxRate = settings.taxEnabled ? pricedProduct.tax : 0;
       const sellUnit = line.sellUnit || '';
-      const totals=priceLine(product,line.variant,line.quantity,taxRate,line.discount,day,{sellUnit,unitQuantity:line.quantity,policy:unitPolicy});
+      const totals=priceLine(pricedProduct,line.variant,line.quantity,taxRate,line.discount,day,{sellUnit,unitQuantity:line.quantity,policy:unitPolicy});
       const { cost, allocations, sealedPack } = await removeStock(product, { ...line, sellUnit: totals.sellUnit, quantity: totals.sellQuantity }, { session, type: 'sale', actor: user, reference: number });
       items.push({
         product: product.id, category: product.category, name: product.name, sku: product.sku,
