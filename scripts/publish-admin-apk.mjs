@@ -1,9 +1,11 @@
 import { execFileSync } from 'node:child_process';
+import console from 'node:console';
 import { createHash } from 'node:crypto';
 import { setServers } from 'node:dns';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import process from 'node:process';
 import { pipeline } from 'node:stream/promises';
 import mongoose from 'mongoose';
 import { ADMIN_APK_NAME, ADMIN_RELEASE_BUCKET } from '../src/routes/admin-application.js';
