@@ -35,5 +35,5 @@ export async function startMobileSession(req,res,{name,phone},config,{registrati
     throw error;
   }
   await endSession(req,res,config,'customer');
-  return beginSession(user,res,config,{shoppingName:name,shoppingMobile:mobile,billDevice:billDeviceFor(req,res,user,mobile,config)});
+  return beginSession(user,res,config,{shoppingName:name,shoppingMobile:mobile,billDevice:billDeviceFor(req,res,user,mobile,config),req});
 }

@@ -61,11 +61,12 @@ export function createApp(config) {
   }));
   app.get('/uploads/:file',async(req,res,next)=>{
     const requestOrigin = req.get('origin');
-    if (requestOrigin && config.origins.includes(requestOrigin)) {
+    const allowedUploadOrigin = requestOrigin && (config.origins.includes(requestOrigin) || config.nativeOrigins?.includes(requestOrigin));
+    if (allowedUploadOrigin) {
       res.setHeader('Access-Control-Allow-Origin', requestOrigin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     }
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     const file=req.params.file;
     if(!file.startsWith('generated-')){
       if(!isPublicUpload(file))return res.sendStatus(404);
@@ -93,7 +94,13 @@ export function createApp(config) {
   registerWhatsappWebhook(app);
   app.use('/api/developer', developerRoutes(config));
   const api = express.Router();
-  api.use(cors({ origin: (origin, callback) => callback(null, !!origin && config.origins.includes(origin)), credentials: true }));
+  const allowedCorsOrigin = (origin, callback) => callback(null, !!origin && (config.origins.includes(origin) || config.nativeOrigins?.includes(origin)));
+  api.use(cors({
+    origin: allowedCorsOrigin,
+    credentials: true,
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Store-Portal', 'X-Store-Client', 'X-Shopping-Access', 'X-Bill-Device'],
+    exposedHeaders: ['X-Session-Token'],
+  }));
   api.use(csvAndJsonPolicy(config));
   api.use(express.json({ limit: '1mb' }), cookieParser());
   api.use(limit(60000,500,'Too many requests. Try again shortly.'));

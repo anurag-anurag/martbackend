@@ -18,6 +18,8 @@ import { ProductAiUsage } from '../src/services/product-ai-storage.js';
 import sharp from 'sharp';
 import { processProductPhotograph } from '../src/services/image-processor.js';
 import { imageExtension } from '../src/services/uploads.js';
+import { isNativeAppRequest } from '../src/services/authentication.js';
+import { csvAndJsonPolicy } from '../src/middlewares/http.js';
 
 test('line amounts round to integer paise and GST follows discounts',() => {
   assert.deepEqual(lineTotals(19999,1500,1250,500),{gross:29999,discount:3750,net:26249,tax:1312,total:27561});
@@ -800,4 +802,43 @@ test('FIFO batch MRP sells older ₹200 stock before ₹300 batch and stock vali
   });
   assert.equal(parsedBulk.convertBase, true);
   assert.equal(parsedBulk.entries.length, 2);
+});
+
+test('Capacitor native origin policy permits whitelisted WebView customer calls and blocks untrusted cross-site or admin requests', () => {
+  const baseEnv = {
+    NODE_ENV: 'production',
+    MONGODB_URI: 'mongodb+srv://shop:synthetic%40pass@cluster.example.mongodb.net/smartmart360_staging',
+    JWT_SECRET: 's'.repeat(40),
+    APP_ORIGINS: 'https://surya-store.pages.dev',
+    COOKIE_SECURE: 'true',
+  };
+  const cfg = getConfig(baseEnv);
+  assert.ok(cfg.nativeOrigins.includes('https://localhost'));
+  assert.throws(() => getConfig({ ...baseEnv, NATIVE_APP_ORIGINS: 'https://evil.example' }), /local Capacitor WebView/);
+
+  const mockReq = (origin, clientHeader, reqPath = '/catalog/bag/validate') => ({
+    method: 'POST',
+    path: reqPath,
+    get: (name) => {
+      const k = name.toLowerCase();
+      if (k === 'origin') return origin;
+      if (k === 'x-store-client') return clientHeader;
+      if (k === 'sec-fetch-site') return 'cross-site';
+      return '';
+    },
+    is: () => true,
+  });
+  const mockRes = { set: () => {} };
+
+  assert.equal(isNativeAppRequest(mockReq('https://localhost', 'capacitor-android'), cfg), true);
+  assert.equal(isNativeAppRequest(mockReq('https://evil.example', 'capacitor-android'), cfg), false);
+  assert.equal(isNativeAppRequest(mockReq('https://localhost', ''), cfg), false);
+
+  const policy = csvAndJsonPolicy(cfg);
+  let passedCustomer = false;
+  policy(mockReq('https://localhost', 'capacitor-android', '/catalog/bag/validate'), mockRes, () => { passedCustomer = true; });
+  assert.equal(passedCustomer, true);
+
+  assert.throws(() => policy(mockReq('https://localhost', 'capacitor-android', '/admin/products'), mockRes, () => {}), /Cross-site|not allowed/);
+  assert.throws(() => policy(mockReq('https://surya-store.pages.dev', '', '/catalog/bag/validate'), mockRes, () => {}), /Cross-site/);
 });

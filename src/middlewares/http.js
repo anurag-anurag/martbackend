@@ -9,8 +9,15 @@ export const csvAndJsonPolicy = config => (req,res,next) => {
   res.set('Cache-Control','private, no-store');
   if (!['GET','HEAD','OPTIONS'].includes(req.method)) {
     const origin = req.get('origin');
-    requireThat(!origin || config.origins.includes(origin),403,'This request origin is not allowed.');
-    requireThat(req.get('sec-fetch-site') !== 'cross-site',403,'Cross-site requests are blocked.');
+    const isNativeCustomerApp = Boolean(
+      origin &&
+      config.nativeOrigins?.includes(origin) &&
+      req.get('x-store-client') === 'capacitor-android' &&
+      !req.path.startsWith('/admin/') &&
+      !req.path.startsWith('/developer'),
+    );
+    requireThat(!origin || config.origins.includes(origin) || isNativeCustomerApp,403,'This request origin is not allowed.');
+    if (!isNativeCustomerApp) requireThat(req.get('sec-fetch-site') !== 'cross-site',403,'Cross-site requests are blocked.');
     requireThat(req.is('application/json','multipart/form-data'),415,'Use JSON or multipart form data.');
   }
   next();

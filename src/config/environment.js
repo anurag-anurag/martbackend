@@ -32,6 +32,9 @@ const schema = z.object({
   APP_ORIGINS: z
     .string()
     .default("http://localhost:5173,http://127.0.0.1:5173"),
+  NATIVE_APP_ORIGINS: z
+    .string()
+    .default("https://localhost,capacitor://localhost,http://localhost"),
   COOKIE_SECURE: z.enum(["true", "false"]).default("false"),
   TRUST_PROXY: z.coerce.number().int().min(0).max(2).default(0),
   REQUEST_LOG: z.enum(["true", "false"]).default("false"),
@@ -167,6 +170,33 @@ export function getConfig(environment = process.env) {
       }),
     ),
   ];
+  const nativeOrigins = [
+    ...new Set(
+      values.NATIVE_APP_ORIGINS.split(",")
+        .map((value) => value.trim())
+        .filter(Boolean)
+        .map((value) => {
+          let url;
+          try {
+            url = new URL(value);
+          } catch {
+            throw new Error("NATIVE_APP_ORIGINS must contain valid WebView origins.");
+          }
+          if (
+            !["http:", "https:", "capacitor:"].includes(url.protocol) ||
+            url.username ||
+            url.password ||
+            (url.pathname && url.pathname !== "/") ||
+            url.search ||
+            url.hash ||
+            !["localhost", "127.0.0.1"].includes(url.hostname)
+          ) {
+            throw new Error("NATIVE_APP_ORIGINS may only whitelist local Capacitor WebView origins.");
+          }
+          return url.origin;
+        }),
+    ),
+  ];
   const production = values.NODE_ENV === "production";
   if (
     production &&
@@ -189,6 +219,7 @@ export function getConfig(environment = process.env) {
   return {
     ...values,
     origins,
+    nativeOrigins,
     production,
     secure: values.COOKIE_SECURE === "true",
   };

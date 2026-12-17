@@ -12,7 +12,7 @@ export async function signIn(data, context) {
     : 'This email belongs to staff. Sign in through the Staff portal.');
   await endSession(...context,user.role==='Customer'?'customer':'staff');
   await AuditLog.create({actor:user.id,action:'login',entity:'user',target:user.id});
-  return beginSession(user,context[1],context[2]);
+  return beginSession(user,context[1],context[2],{ req: context[0] });
 }
 export async function registerCustomer({ password,name,email,phone }, context) {
   const passwordHash = await hashPassword(password);
@@ -25,13 +25,13 @@ export async function registerCustomer({ password,name,email,phone }, context) {
     return user;
   });
   await endSession(...context);
-  return beginSession(user,context[1],context[2]);
+  return beginSession(user,context[1],context[2],{ req: context[0] });
 }
 export async function renewKioskSession(req,res,config) {
   if (!req.session) return;
   const targetExpiry = Date.now() + PERSISTENT_SESSION_MS;
   if (req.session.expiresAt.getTime() < targetExpiry - 24 * 3600000) {
     await Session.updateOne({ _id: req.session.id }, { $set: { expiresAt: new Date(targetExpiry) } });
-    refreshSessionCookie(req.user, res, config, req.session.sessionId);
+    refreshSessionCookie(req.user, res, config, req.session.sessionId, { native: Boolean(req.nativeAuth) });
   }
 }

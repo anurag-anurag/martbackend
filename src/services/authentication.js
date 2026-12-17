@@ -24,10 +24,17 @@ const cookieOptions = config => ({ sameSite: 'strict', httpOnly: true, secure: c
 const historyCookie='smartmart_bill_device';
 const historyDuration=30*24*3600000;
 
+export function isNativeAppRequest(req, config) {
+  const origin = req?.get?.('origin');
+  return Boolean(origin && config?.nativeOrigins?.includes(origin) && req.get('x-store-client') === 'capacitor-android');
+}
+
 export function billDeviceFor(req,res,user,mobile,config) {
-  const previous=req.cookies[historyCookie];
+  const headerToken = isNativeAppRequest(req, config) ? req.get('x-bill-device') : '';
+  const previous = req.cookies?.[historyCookie] || headerToken;
   const token=typeof previous==='string'&&/^[\w-]{43}$/.test(previous)?previous:randomBytes(32).toString('base64url');
   res.cookie(historyCookie,token,{...cookieOptions(config),maxAge:historyDuration});
+  if (req && isNativeAppRequest(req, config)) req.nativeBillDeviceToken = token;
   return createHmac('sha256',config.JWT_SECRET).update('bill-device:'+user.id+':'+mobile+':'+token).digest('hex');
 }
 export function forgetBillDevice(res,config) {
@@ -41,20 +48,30 @@ export function publicUser(user, session={}) {
 }
 export const PERSISTENT_SESSION_MS = 20 * 24 * 3600000;
 
-export async function beginSession(user, res, config, {verifiedMobile,shoppingName,shoppingMobile,billDevice}={}) {
+export async function beginSession(user, res, config, {verifiedMobile,shoppingName,shoppingMobile,billDevice,req}={}) {
   const duration = PERSISTENT_SESSION_MS;
   const sessionId = randomUUID();
   const session=await Session.create({ user: user.id, sessionId, loginVersion: user.loginVersion,
     expiresAt: new Date(Date.now() + duration), verifiedMobile,shoppingName,shoppingMobile,billDevice });
   const token = jwt.sign({ sid: sessionId }, config.JWT_SECRET, { subject: user.id, expiresIn: Math.floor(duration / 1000), issuer: 'smartmart360' });
   res.cookie(cookies[lane(user)], token, { ...cookieOptions(config), maxAge: duration });
-  return publicUser(user,session);
+  const profile = publicUser(user,session);
+  if (user.role === 'Customer' && isNativeAppRequest(req, config)) {
+    return {
+      ...profile,
+      nativeToken: token,
+      ...(req.nativeBillDeviceToken ? { billDeviceToken: req.nativeBillDeviceToken } : {}),
+    };
+  }
+  return profile;
 }
 
-export function refreshSessionCookie(user, res, config, sessionId) {
+export function refreshSessionCookie(user, res, config, sessionId, { native = false } = {}) {
   const duration = PERSISTENT_SESSION_MS;
   const token = jwt.sign({ sid: sessionId }, config.JWT_SECRET, { subject: user.id, expiresIn: Math.floor(duration / 1000), issuer: 'smartmart360' });
   res.cookie(cookies[lane(user)], token, { ...cookieOptions(config), maxAge: duration });
+  if (native && user.role === 'Customer') res.set('X-Session-Token', token);
+  return token;
 }
 export async function readSession(token, config) {
   if (!token) return null;
@@ -96,6 +113,24 @@ export const sessionMiddleware = config => async (req, res, next) => {
       refreshSessionCookie(result.user, res, config, result.session.sessionId);
     }
     break;
+  }
+  if (!req.user && requested === 'customer' && !path.startsWith('/admin/') && isNativeAppRequest(req, config)) {
+    const authHeader = req.get('authorization') || '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (bearer) {
+      const result = await readSession(bearer, config);
+      if (result && result.user.role === 'Customer') {
+        req.user = result.user;
+        req.session = result.session;
+        req.nativeAuth = true;
+        if (result.session.expiresAt.getTime() - Date.now() < PERSISTENT_SESSION_MS - 5 * 24 * 3600000) {
+          const nextExpiry = new Date(Date.now() + PERSISTENT_SESSION_MS);
+          await Session.updateOne({ _id: result.session.id }, { $set: { expiresAt: nextExpiry } }).catch(() => {});
+          result.session.expiresAt = nextExpiry;
+          refreshSessionCookie(result.user, res, config, result.session.sessionId, { native: true });
+        }
+      }
+    }
   }
   next();
 };

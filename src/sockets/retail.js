@@ -2,7 +2,11 @@ import { Server } from 'socket.io';
 import { readSession,socketToken,STAFF } from '../auth.js';
 
 export function attachLive(app,server,config) {
-  const io = new Server(server,{ allowRequest:(req,callback) => callback(null,!req.headers.origin || config.origins.includes(req.headers.origin)) });
+  const allowedOrigins = [...config.origins, ...(config.nativeOrigins || [])];
+  const io = new Server(server,{
+    allowRequest:(req,callback) => callback(null,!req.headers.origin || allowedOrigins.includes(req.headers.origin)),
+    cors: { origin: allowedOrigins, credentials: true },
+  });
   app.set('io',io);
   // Public kiosk subscribers receive cache invalidation signals only.
   io.of('/showroom');

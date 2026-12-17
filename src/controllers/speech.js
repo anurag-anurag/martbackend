@@ -22,6 +22,7 @@ export const speechAudio = async (req, res) => {
     if (controller.signal.aborted) return;
     res.set('Content-Type', 'audio/mpeg');
     res.set('Cache-Control', 'public, max-age=3600');
+    res.set('Cross-Origin-Resource-Policy', 'cross-origin');
     res.send(audio);
   } catch (error) {
     if (!controller.signal.aborted) throw error;
