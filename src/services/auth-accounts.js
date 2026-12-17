@@ -3,10 +3,12 @@ import { beginSession,endSession,hashPassword,PERSISTENT_SESSION_MS,refreshSessi
 import { audit,transaction } from '../db.js';
 import { requireThat } from '../domain.js';
 import { contactValues, ensureUniqueContact } from './customer-records.js';
+import { isAdminAppRequest } from './admin-native-session.js';
 
 export async function signIn(data, context) {
   const user = await verifyLogin(data);
-  const allowed = !data.portal || (data.portal === 'kiosk' ? user.role === 'Customer' : user.role !== 'Customer');
+  const allowed = isAdminAppRequest(context[0]) ? data.portal === 'staff' && user.role !== 'Customer' :
+    !data.portal || (data.portal === 'kiosk' ? user.role === 'Customer' : user.role !== 'Customer');
   requireThat(allowed,403,data.portal === 'staff'
     ? 'This email is registered for customer shopping. Use a separate staff account or run npm.cmd run setup:admin locally to create the first Owner.'
     : 'This email belongs to staff. Sign in through the Staff portal.');

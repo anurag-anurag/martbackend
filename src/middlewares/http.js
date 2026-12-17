@@ -3,6 +3,7 @@ import { rateLimit } from 'express-rate-limit';
 import multer from 'multer';
 import { requireThat } from '../domain.js';
 import { validate } from '../validation.js';
+import { isAdminAppRequest } from '../services/admin-native-session.js';
 
 export const limit = (windowMs,count,message,options={}) => rateLimit({windowMs,limit:count,standardHeaders:'draft-8',legacyHeaders:false,message:{message},...options});
 export const csvAndJsonPolicy = config => (req,res,next) => {
@@ -16,8 +17,9 @@ export const csvAndJsonPolicy = config => (req,res,next) => {
       !req.path.startsWith('/admin/') &&
       !req.path.startsWith('/developer'),
     );
-    requireThat(!origin || config.origins.includes(origin) || isNativeCustomerApp,403,'This request origin is not allowed.');
-    if (!isNativeCustomerApp) requireThat(req.get('sec-fetch-site') !== 'cross-site',403,'Cross-site requests are blocked.');
+    const nativeStaff = isAdminAppRequest(req) && (req.path.startsWith('/admin/') || ['/auth/login','/auth/logout'].includes(req.path));
+    requireThat(!origin || config.origins.includes(origin) || isNativeCustomerApp || nativeStaff,403,'This request origin is not allowed.');
+    if (!isNativeCustomerApp && !nativeStaff) requireThat(req.get('sec-fetch-site') !== 'cross-site',403,'Cross-site requests are blocked.');
     requireThat(req.is('application/json','multipart/form-data'),415,'Use JSON or multipart form data.');
   }
   next();

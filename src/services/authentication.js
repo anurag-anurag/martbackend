@@ -5,6 +5,7 @@ import { createHmac,randomBytes,randomUUID } from 'node:crypto';
 import { Customer, Session, User } from '../models.js';
 import { requireThat } from '../domain.js';
 import { samePhone } from './customer-records.js';
+import { ADMIN_SESSION_DURATION, ADMIN_SESSION_ISSUER, isAdminAppRequest } from './admin-native-session.js';
 
 export const MANAGEMENT = ['Owner','Admin'];
 export const STOCK = [...MANAGEMENT,'Inventory Manager'];
@@ -49,11 +50,13 @@ export function publicUser(user, session={}) {
 export const PERSISTENT_SESSION_MS = 20 * 24 * 3600000;
 
 export async function beginSession(user, res, config, {verifiedMobile,shoppingName,shoppingMobile,billDevice,req}={}) {
-  const duration = PERSISTENT_SESSION_MS;
+  const nativeStaff = req && isAdminAppRequest(req) && STAFF.includes(user.role);
+  const duration = nativeStaff ? ADMIN_SESSION_DURATION : PERSISTENT_SESSION_MS;
   const sessionId = randomUUID();
   const session=await Session.create({ user: user.id, sessionId, loginVersion: user.loginVersion,
     expiresAt: new Date(Date.now() + duration), verifiedMobile,shoppingName,shoppingMobile,billDevice });
-  const token = jwt.sign({ sid: sessionId }, config.JWT_SECRET, { subject: user.id, expiresIn: Math.floor(duration / 1000), issuer: 'smartmart360' });
+  const token = jwt.sign({ sid: sessionId }, config.JWT_SECRET, { subject: user.id, expiresIn: Math.floor(duration / 1000), issuer: nativeStaff ? ADMIN_SESSION_ISSUER : 'smartmart360' });
+  if (nativeStaff) return { ...publicUser(user, session), nativeToken: token };
   res.cookie(cookies[lane(user)], token, { ...cookieOptions(config), maxAge: duration });
   const profile = publicUser(user,session);
   if (user.role === 'Customer' && isNativeAppRequest(req, config)) {
@@ -73,11 +76,11 @@ export function refreshSessionCookie(user, res, config, sessionId, { native = fa
   if (native && user.role === 'Customer') res.set('X-Session-Token', token);
   return token;
 }
-export async function readSession(token, config) {
+export async function readSession(token, config, issuer = 'smartmart360') {
   if (!token) return null;
   let claims;
   try {
-    claims = jwt.verify(token, config.JWT_SECRET, { algorithms: ['HS256'], issuer: 'smartmart360' });
+    claims = jwt.verify(token, config.JWT_SECRET, { algorithms: ['HS256'], issuer });
   } catch {
     return null;
   }
@@ -101,6 +104,17 @@ export const sessionMiddleware = config => async (req, res, next) => {
   const requested=forced || (hint==='staff'?'staff':hint==='kiosk' || hint==='customer'?'customer':null);
   const names=requested?[cookies[requested],cookie]:[cookies.staff,cookies.customer,cookie];
   req.authLane=requested;
+  if (isAdminAppRequest(req)) {
+    if (requested === 'staff') {
+      const bearer = /^Bearer (\S{1,2048})$/.exec(req.get('authorization') || '')?.[1];
+      const result = await readSession(bearer, config, ADMIN_SESSION_ISSUER);
+      if (result && STAFF.includes(result.user.role)) {
+        req.user = result.user;
+        req.session = result.session;
+      }
+    }
+    return next();
+  }
   for(const name of names) {
     if(!req.cookies[name])continue;
     const result=await readSession(req.cookies[name],config);
@@ -144,6 +158,7 @@ export async function endSession(req,res,config,expected=req.authLane) {
     await Session.deleteOne({ _id: req.session.id });
     req.app.get('io')?.in('session:' + req.session.sessionId).disconnectSockets(true);
   }
+  if (isAdminAppRequest(req)) return;
   const name=expected?cookies[expected]:req.user?cookies[lane(req.user)]:null;
   if(name)res.clearCookie(name,cookieOptions(config));
   if(req.sessionCookie===cookie && (!expected || lane(req.user)===expected))res.clearCookie(cookie,cookieOptions(config));

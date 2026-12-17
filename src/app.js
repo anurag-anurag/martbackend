@@ -31,6 +31,8 @@ import { uploadRoutes } from './routes/uploads.js';
 import { creativeRoutes } from './routes/creative.js';
 import { registerWhatsappWebhook,whatsappRoutes } from './routes/whatsapp.js';
 import { csvAndJsonPolicy,handleError,limit,requestLog } from './middlewares/http.js';
+import { ADMIN_APP_ORIGIN } from './services/admin-native-session.js';
+import { adminApplicationRoutes } from './routes/admin-application.js';
 
 const defaultUploadDir = fileURLToPath(new URL('../uploads/', import.meta.url));
 const frontend = fileURLToPath(new URL('../../Frontend/dist/', import.meta.url));
@@ -61,7 +63,7 @@ export function createApp(config) {
   }));
   app.get('/uploads/:file',async(req,res,next)=>{
     const requestOrigin = req.get('origin');
-    const allowedUploadOrigin = requestOrigin && (config.origins.includes(requestOrigin) || config.nativeOrigins?.includes(requestOrigin));
+    const allowedUploadOrigin = requestOrigin && (config.origins.includes(requestOrigin) || config.nativeOrigins?.includes(requestOrigin) || requestOrigin === ADMIN_APP_ORIGIN);
     if (allowedUploadOrigin) {
       res.setHeader('Access-Control-Allow-Origin', requestOrigin);
       res.setHeader('Vary', 'Origin');
@@ -94,7 +96,7 @@ export function createApp(config) {
   registerWhatsappWebhook(app);
   app.use('/api/developer', developerRoutes(config));
   const api = express.Router();
-  const allowedCorsOrigin = (origin, callback) => callback(null, !!origin && (config.origins.includes(origin) || config.nativeOrigins?.includes(origin)));
+  const allowedCorsOrigin = (origin, callback) => callback(null, !!origin && (config.origins.includes(origin) || config.nativeOrigins?.includes(origin) || origin === ADMIN_APP_ORIGIN));
   api.use(cors({
     origin: allowedCorsOrigin,
     credentials: true,
@@ -114,6 +116,7 @@ export function createApp(config) {
     api.post('/telemetry/browser', limit(60_000, 40, 'Telemetry limit reached.'), acceptBrowserTelemetry);
   }
   api.use(authRoutes(config),settingsRoutes,experienceRoutes,notificationsRoutes);
+  api.use('/admin/application', adminApplicationRoutes());
   api.use(uploadRoutes(media),generationRoutes,whatsappRoutes());
   api.use(creativeRoutes(media));
   api.use(siaRoutes(config), productVideoRoutes(config));
