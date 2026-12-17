@@ -3,16 +3,20 @@ import { InventoryBatch, Notification, Payment, Product, Purchase, Sale, StoreSe
 import { MANAGEMENT, SALES, STAFF, STOCK } from '../auth.js';
 import { dateKey, localDayStart } from '../domain.js';
 
+export function broadcastNotice(io, notice) {
+  if (!io) return;
+  const { _id, kind, title, message, severity, roles, productId, requestCode, productCount, estimatedTotal,
+    customerName, customerKind, maskedMobile, invoiceNumber, createdAt } = notice;
+  io.to(roles.map(role=>'role:'+role)).emit('notification',{id:String(_id),kind,title,message,severity,productId,
+    requestCode,productCount,estimatedTotal,customerName,customerKind,maskedMobile,invoiceNumber,createdAt});
+}
+
 export async function notify(io, data) {
   try {
     const row = await Notification.findOneAndUpdate({ key: data.key }, { $setOnInsert: data }, {
       upsert: true, new: true, includeResultMetadata: true,
     });
-    if (!row.lastErrorObject.updatedExisting) {
-      const {kind,title,message,severity,productId,requestCode,productCount,estimatedTotal,customerName,customerKind,maskedMobile,invoiceNumber}=row.value;
-      io?.to(data.roles.map(role=>'role:'+role)).emit('notification',{id:String(row.value._id),kind,title,message,severity,productId,requestCode,productCount,estimatedTotal,
-        customerName,customerKind,maskedMobile,invoiceNumber,createdAt:row.value.createdAt});
-    }
+    if (!row.lastErrorObject.updatedExisting) broadcastNotice(io, row.value);
   } catch (error) {
     if (error.code !== 11000) throw error;
   }

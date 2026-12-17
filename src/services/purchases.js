@@ -8,6 +8,7 @@ export async function receive(purchase, user, session) {
   requireThat(purchase.status === 'ordered', 409, 'Only open orders can be received.');
   for (const line of purchase.lines) {
     const product = await document(Product, line.product, session, 'Product');
+    requireThat(!product.deletedAt,409,'Restore the product from Trash before receiving stock.');
     await addStock(product, line, { session, type: 'purchase', actor: user, reference: purchase.id, supplier: purchase.supplier, purchase: purchase.id });
   }
   purchase.status = 'received';
@@ -21,7 +22,11 @@ export async function createPurchaseRecord(data,receiveNow,actor) {
     const supplier = await document(Supplier, data.supplier, session, 'Supplier');
     requireThat(supplier.active, 422, 'Supplier is inactive.');
     for (const line of data.lines) {
-      resolveLineUnit(await document(Product, line.product, session, 'Product'), line);
+      const product = await document(Product, line.product, session, 'Product');
+      requireThat(!product.deletedAt,409,'Restore the product from Trash before ordering stock.');
+      resolveLineUnit(product, line);
+      // Serialize creation of a purchase reference with concurrent product trash and purge operations.
+      await Product.updateOne({ _id: product._id }, { $inc: { __v: 1 } }, { session, timestamps: false });
     }
     const total = data.lines.reduce((sum,line) => sum + lineCost(line.unitCost, line.quantity), 0);
     const [purchase] = await Purchase.create([{ ...data, total, actor: actor }], { session });

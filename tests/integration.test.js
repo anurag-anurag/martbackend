@@ -22,6 +22,7 @@ import { createFirstOwner,runOwnerPrompt } from '../src/services/owner-setup.js'
 import { AuditLog,Counter,Customer,InventoryBatch,InventoryMovement,Payment,Product,Sale,ShoppingRequest,StoreSettings,User } from '../src/models.js';
 import { publicCategories } from '../src/services/categories.js';
 import { ensureSkuCounter,previewNextSku } from '../src/services/sku.js';
+import { purgeExpiredProducts } from '../src/services/product-trash.js';
 
 const base = new URL(process.env.MONGO_TEST_URI || 'mongodb://127.0.0.1:27017/?replicaSet=rs0');
 if (base.protocol !== 'mongodb:' || !['127.0.0.1','localhost'].includes(base.hostname)) throw new Error('Integration tests require loopback MongoDB.');
@@ -238,7 +239,7 @@ test('accounts, catalogue, stock, billing, receipts and reports share a real Mon
     app.set('generation',null);
     await ownerClient.post('/api/admin/uploads').attach('image',Buffer.from('<svg>invalid upload</svg>'),'sample.svg').expect(415);
     await ownerClient.post('/api/admin/products').send(data).expect(409);
-    const unused = (await ownerClient.post('/api/admin/products').send({...data,sku:'ARCHIVE-ME',barcode:'',netQuantity:400,netUnit:'ml'}).expect(201)).body;
+    const unused = (await ownerClient.post('/api/admin/products').send({...data,sku:'ARCHIVE-ME',barcode:'',netQuantity:400,netUnit:'ml',opening:{quantity:2000}}).expect(201)).body;
     assert.equal(unused.netQuantity,400);
     assert.equal(unused.netUnit,'ml');
     const editedUnused = (await ownerClient.put('/api/admin/products/'+unused._id).send({...data,sku:'ARCHIVE-ME',barcode:'',netQuantity:1,netUnit:'kg'}).expect(200)).body;
@@ -248,7 +249,34 @@ test('accounts, catalogue, stock, billing, receipts and reports share a real Mon
     await request.get('/api/catalog/products/'+unused._id).expect(404);
     assert.equal((await Product.findById(unused._id)).status,'archived');
     await ownerClient.delete('/api/admin/products/'+unused._id+'/permanent').send({}).expect(204);
+    const trashed = await Product.findById(unused._id);
+    assert.equal(+trashed.purgeAt - +trashed.deletedAt, 30 * 86400000);
+    assert.ok(await InventoryBatch.exists({product:unused._id,quantity:2000}));
+    assert.equal((await ownerClient.get('/api/admin/products').query({q:'ARCHIVE-ME'}).expect(200)).body.total,0);
+    assert.equal((await ownerClient.get('/api/admin/products').query({trash:1,q:'ARCHIVE-ME'}).expect(200)).body.total,1);
+    await cashierClient.get('/api/admin/products').query({trash:1}).expect(403);
+    await ownerClient.post('/api/admin/products/bulk').send({ids:[unused._id],status:'active'}).expect(200,{updated:0});
+    await ownerClient.put('/api/admin/products/'+unused._id).send({...data,sku:'ARCHIVE-ME',barcode:''}).expect(409);
+    await purgeExpiredProducts(new Date(+trashed.purgeAt - 1));
+    assert.ok(await Product.exists({_id:unused._id}));
+    await ownerClient.post('/api/admin/products/'+unused._id+'/restore').send({}).expect(204);
+    assert.equal((await Product.findById(unused._id)).status,'archived');
+    await purgeExpiredProducts(trashed.purgeAt);
+    assert.ok(await Product.exists({_id:unused._id}));
+    await ownerClient.delete('/api/admin/products/'+unused._id+'/trash').send({}).expect(204);
+    const scheduled = await Product.findById(unused._id);
+    await ownerClient.delete('/api/admin/products/'+unused._id+'/trash').send({}).expect(204);
+    assert.equal(+(await Product.findById(unused._id)).purgeAt,+scheduled.purgeAt);
+    await purgeExpiredProducts(scheduled.purgeAt);
     assert.equal(await Product.findById(unused._id),null);
+    assert.equal(await InventoryBatch.exists({product:unused._id}),null);
+    assert.ok(await InventoryMovement.exists({product:unused._id,type:'opening'}));
+    assert.ok(await Product.exists({_id:product._id}));
+    assert.ok(await AuditLog.exists({action:'purge',entity:'product',target:unused._id}));
+    const inbox = (await ownerClient.get('/api/admin/notifications').expect(200)).body;
+    assert.equal(inbox.items.filter(row=>row.kind==='product-added'&&row.message===product.name&&row.productId===product._id).length,1);
+    const cashierInbox = (await cashierClient.get('/api/admin/notifications').expect(200)).body;
+    assert.equal(cashierInbox.items.some(row=>row.kind==='product-added'),false);
     await guestClient.put('/api/customer/profile').send({favourites:[product._id],shoppingList:[product._id],recentlyViewed:[product._id]}).expect(200);
   });
   await t.test('purchases update weighted-average cost and requests leave inventory untouched',async () => {
@@ -1434,7 +1462,7 @@ test('multi-unit selling, pack conversion, sealed packs, quantity rules, POS sca
   assert.match(custPdf.headers['content-type'], /application\/pdf/);
 
   // Backdate creation > 24h and verify editing is strictly locked
-  await Sale.updateOne({ _id: multiSale._id }, { $set: { createdAt: new Date(Date.now() - 25 * 3600 * 1000) } });
+  await Sale.collection.updateOne({ _id: new mongoose.Types.ObjectId(multiSale._id) }, { $set: { createdAt: new Date(Date.now() - 25 * 3600 * 1000) } });
   await ownerClient.patch('/api/v1/admin/sales/' + multiSale._id).send({
     key: randomUUID(),
     reason: 'Too late',

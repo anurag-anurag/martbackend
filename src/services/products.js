@@ -1,6 +1,7 @@
 import { applyBatchMrpToProduct, divider } from '../../Shared/pricing.mjs';
 import { z } from 'zod';
-import { Category, InventoryBatch, Product, Purchase, Sale, StoreSettings, Supplier } from '../models.js';
+import { Category, InventoryBatch, Notification, Product, Purchase, Sale, StoreSettings, Supplier } from '../models.js';
+import { STOCK } from '../auth.js';
 import { audit, transaction } from '../db.js';
 import { requireThat, sellableFilter } from '../domain.js';
 import * as v from '../validation.js';
@@ -22,6 +23,14 @@ export const querySchema = z.object({
 });
 
 export const sorts = { featured: { featured: -1, createdAt: -1 }, trending: { sold: -1, createdAt: -1 }, new: { createdAt: -1 }, 'price-asc': { price: 1 }, 'price-desc': { price: -1 }, name: { name: 1 } };
+
+export async function recordProductAddition(product, session, count = 1) {
+  const [notice] = await Notification.create([{ key: 'product-added:' + product.id, kind: 'product-added',
+    title: count === 1 ? 'Product added' : 'Products imported',
+    message: count === 1 ? product.name : `${count} products added to the catalogue`,
+    ...(count === 1 && { productId: product._id }), roles: STOCK }], { session });
+  return notice;
+}
 
 export async function ensureProductFields(data, session) {
   requireThat(await Category.exists({ _id: data.category, parent: null }).session(session), 422, 'Choose a top-level category.');
@@ -115,12 +124,18 @@ export async function saveProduct(data, key, opening, actor, variantStocks, migr
   return transaction(async session => {
     const row = key ? await Product.findById(key).session(session) : new Product();
     requireThat(row, 404, 'Product not found.');
-    const clean = await ensureProductFields(data, session);
+    requireThat(!row.deletedAt, 409, 'Restore the product from Trash before editing.');
+    const clean = await ensureProductFields(key ? {
+      ...data,
+      variants: data.variants ?? row.variants.toObject(),
+      sellingUnits: data.sellingUnits ?? row.sellingUnits.toObject(),
+      variantsEnabled: data.variantsEnabled ?? (data.variants === undefined ? row.variantsEnabled : undefined),
+    } : data, session);
     if (!key && data.threshold === undefined) clean.threshold = (await StoreSettings.findOne({ key: 'store' }).session(session)).lowStockDefault;
     if (key) {
       requireThat(!clean.sku || clean.sku === row.sku, 409, 'SKU cannot be changed once assigned.');
       delete clean.sku;
-      const keys = new Set((data.variants || []).map(variant => variant.key));
+      const keys = new Set(clean.variants.map(variant => variant.key));
       const removed = row.variants.filter(variant => !keys.has(variant.key)).map(variant => variant.key);
       if (removed.length) {
         const [hasSales, hasPurchases] = await Promise.all([
@@ -218,6 +233,7 @@ export async function saveProduct(data, key, opening, actor, variantStocks, migr
       }
     }
     await audit(actor, key ? 'update' : 'create', 'product', row.id, {}, session);
-    return row;
+    const notice = key ? null : await recordProductAddition(row, session);
+    return { product:row, notice };
   });
 }

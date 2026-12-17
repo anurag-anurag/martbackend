@@ -341,6 +341,7 @@ export async function removeStock(product, line, context) {
 export async function openPackStock(data, actor) {
   return transaction(async session => {
     const product = await document(Product, data.product, session, 'Product');
+    requireThat(!product.deletedAt,409,'Restore the product from Trash before changing stock.');
     const unit = validateUnit(product, data.count * 1000, data.variant, data.unitKey);
     const eligible = { product: product.id, variant: data.variant || '', quantity: { $gt: 0 }, ...sellableFilter() };
     if (data.batchId) eligible._id = data.batchId;

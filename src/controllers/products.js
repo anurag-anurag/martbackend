@@ -2,17 +2,17 @@ import { STOCK } from '../auth.js';
 import { reportFailure } from '../utils/operational-log.js';
 import { z } from 'zod';
 import { parse } from 'csv-parse/sync';
-import { GenerationJob } from '../models/generation-job.js';
-import { Customer, InventoryBatch, InventoryMovement, Notification, Product, Purchase, Sale } from '../models.js';
+import { Product } from '../models.js';
 import { audit, transaction } from '../db.js';
 import { escapeRegex, requireThat } from '../domain.js';
 import * as v from '../validation.js';
 import { maybeQueueModel } from '../services/generation-queue.js';
-import { notify,stockAlerts } from '../notifications.js';
-import { activeProductFields, fields, querySchema, ensureProductFields, augment, saveProduct } from '../services/products.js';
+import { broadcastNotice,notify,stockAlerts } from '../notifications.js';
+import { activeProductFields, fields, querySchema, ensureProductFields, augment, saveProduct, recordProductAddition } from '../services/products.js';
 import { allocateNextSku, ensureSkuCounter, previewNextSku, syncSkuCounterFor } from '../services/sku.js';
 import { writeCSV } from '../utils/csv.js';
 import { catalogue,catalogueItem,pageWithAvailability } from '../services/catalogue-view.js';
+import { restoreProduct,trashProduct } from '../services/product-trash.js';
 
 export const searchCatalogue=async (req,res)=>{
   const controller=new AbortController();
@@ -55,6 +55,9 @@ function buildAdminSearchFilter(rawQuery = '') {
 export const listProducts = async (req, res) => {
   const data = v.validate(querySchema, req.query);
   const filter = data.q ? buildAdminSearchFilter(data.q) : {};
+  const trash = req.query.trash === '1';
+  requireThat(!trash || STOCK.includes(req.user.role),403,'You cannot view the product trash.');
+  filter.deletedAt = { $exists: trash };
   if (data.category) filter.category = data.category;
   if (data.photos==='only') filter.images={$regex:/^[/]uploads[/].+[.](?:jpg|jpeg|png|webp)$/i};
   if (req.query.status === 'active') filter.status = 'active';
@@ -87,7 +90,7 @@ export const listProducts = async (req, res) => {
 };
 
 export const getProduct = async (req,res) => {
-  const row = await Product.findById(v.validate(v.id,req.params.id)).select(req.user.role === 'Cashier' ? activeProductFields : undefined).lean();
+  const row = await Product.findOne({ _id:v.validate(v.id,req.params.id), deletedAt:{$exists:false} }).select(req.user.role === 'Cashier' ? activeProductFields : undefined).lean();
   requireThat(row,404,'Product not found.');
   res.json((await augment([row]))[0]);
 };
@@ -108,7 +111,7 @@ export const scanProduct = async (req,res) => {
 };
 
 export const exportProducts = async (_req,res) => {
-  const products = await Product.find().limit(10000).lean();
+  const products = await Product.find({ deletedAt:{$exists:false} }).limit(10000).lean();
   writeCSV(res, 'products', fields, products.map(product => fields.map(field => typeof product[field] === 'object' && Array.isArray(product[field]) ? JSON.stringify(product[field]) : product[field])));
 };
 
@@ -141,18 +144,21 @@ export const importProducts = async (req,res) => {
     }
   });
   await ensureSkuCounter();
-  const skus = await transaction(async session => {
+  const { skus, notice } = await transaction(async session => {
     const created = [];
+    let firstProduct;
     for (const product of products) {
       const productFields = await ensureProductFields(product, session);
       if (!productFields.sku) productFields.sku = await allocateNextSku(session);
       else await syncSkuCounterFor(productFields.sku, session);
       const [row] = await Product.create([productFields], { session });
+      firstProduct ??= row;
       created.push(row.sku);
     }
     await audit(req.user.id, 'import', 'product', '', { count: products.length }, session);
-    return created;
+    return { skus: created, notice: await recordProductAddition(firstProduct, session, created.length) };
   });
+  broadcastNotice(req.app.get('io'), notice);
   req.app.get('io')?.of('/showroom').emit('catalogue:changed');
   res.status(201).json({ imported: products.length, skus });
 };
@@ -160,7 +166,7 @@ export const importProducts = async (req,res) => {
 export const bulkProducts = async (req,res) => {
   const { ids, status } = v.validate(z.object({ ids: z.array(v.id).min(1).max(100), status: z.enum(['active','archived','draft']) }), req.body);
   const count = await transaction(async session => {
-    const result = await Product.updateMany({ _id: { $in: ids } }, { status }, { session });
+    const result = await Product.updateMany({ _id: { $in: ids }, deletedAt:{$exists:false} }, { status }, { session });
     await audit(req.user.id, 'bulk-status', 'product', '', { ids, status }, session);
     return result.modifiedCount;
   });
@@ -174,14 +180,15 @@ const newProduct=v.product.safeExtend({opening:z.object({quantity:z.number().int
 const editProduct=v.product.safeExtend({variantStocks:z.array(variantStockUpdateSchema).max(50).optional(),migrateParentStock:z.array(variantOpeningSchema).max(50).optional()});
 export const createProduct=async (req,res)=>{
   const {opening,...data}=v.validate(newProduct,req.body);
-  const created=await saveProduct(data,null,opening,req.user.id);
+  const {product:created,notice}=await saveProduct(data,null,opening,req.user.id);
+  broadcastNotice(req.app.get('io'), notice);
   await stockAlerts(req.app.get('io'),[created.id]).catch(reportFailure('product notifications'));
   await maybeQueueModel(req,created).catch(error=>console.error("Queue product preview:",error.name));
   res.status(201).json(created);
 };
 export const updateProduct=async (req,res)=>{
   const {variantStocks,migrateParentStock,...data}=v.validate(editProduct,req.body);
-  const product=await saveProduct(data,v.validate(v.id,req.params.id),undefined,req.user.id,variantStocks,migrateParentStock);
+  const {product}=await saveProduct(data,v.validate(v.id,req.params.id),undefined,req.user.id,variantStocks,migrateParentStock);
   await stockAlerts(req.app.get('io'),[product.id]).catch(reportFailure('product notifications'));
   await maybeQueueModel(req,product).catch(error=>console.error("Queue product preview:",error.name));
   await notify(req.app.get('io'),{key:'product:'+product.id+':'+product.updatedAt.getTime(),kind:'product-updated',title:'Product updated',message:product.name,productId:product.id,roles:STOCK}).catch(reportFailure('product notifications'));
@@ -193,6 +200,7 @@ export const archiveProduct = async (req,res) => {
   await transaction(async session => {
     const row = await Product.findById(id).session(session);
     requireThat(row,404,'Product not found.');
+    requireThat(!row.deletedAt,409,'Restore the product from Trash first.');
     row.status = 'archived';
     await row.save({session});
     await audit(req.user.id,'archive','product',row.id,{},session);
@@ -202,39 +210,13 @@ export const archiveProduct = async (req,res) => {
 };
 
 export const deleteProduct = async (req, res) => {
-  const id = v.validate(v.id, req.params.id);
-  await transaction(async session => {
-    const row = await Product.findById(id).session(session);
-    requireThat(row, 404, 'Product not found.');
-    const [hasSales, hasPurchases] = await Promise.all([
-      Sale.exists({ 'items.product': row._id }).session(session),
-      Purchase.exists({ 'lines.product': row._id }).session(session),
-    ]);
-    requireThat(
-      !hasSales && !hasPurchases,
-      409,
-      'Products with sales or purchase history cannot be deleted permanently. Use Archive instead to keep invoices accurate.',
-    );
-    await Promise.all([
-      InventoryBatch.deleteMany({ product: row._id }).session(session),
-      InventoryMovement.deleteMany({ product: row._id }).session(session),
-      GenerationJob.deleteMany({ product: row._id }).session(session),
-      Notification.deleteMany({ productId: row._id }).session(session),
-      Customer.updateMany(
-        {},
-        {
-          $pull: {
-            favourites: row._id,
-            shoppingList: row._id,
-            recentlyViewed: row._id,
-            shoppingItems: { product: row._id },
-          },
-        },
-      ).session(session),
-      Product.deleteOne({ _id: row._id }).session(session),
-    ]);
-    await audit(req.user.id, 'delete', 'product', row.id, { sku: row.sku, name: row.name }, session);
-  });
+  await trashProduct(v.validate(v.id, req.params.id), req.user.id);
+  req.app.get('io')?.of('/showroom').emit('catalogue:changed');
+  res.status(204).end();
+};
+
+export const recoverProduct = async (req, res) => {
+  await restoreProduct(v.validate(v.id, req.params.id), req.user.id);
   req.app.get('io')?.of('/showroom').emit('catalogue:changed');
   res.status(204).end();
 };

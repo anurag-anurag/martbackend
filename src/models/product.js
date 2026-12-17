@@ -100,12 +100,17 @@ export const Product = model(
     variantSeq: { type: Number, default: 0 },
     variants: [ProductVariant],
     status: str({ enum: ["active", "draft", "archived"], default: "active" }),
+    deletedAt: Date,
+    deletedBy: oid("User"),
+    purgeAt: Date,
+    statusBeforeDelete: str({ enum: ["active", "draft", "archived"] }),
     featured: { type: Boolean, default: false },
     newArrival: { type: Boolean, default: false },
     demo: { type: Boolean, default: false },
   },
   [
     [{ status: 1, category: 1, createdAt: -1 }],
+    [{ purgeAt: 1 }, { partialFilterExpression: { purgeAt: { $type: "date" } } }],
     [
       { scanCodes: 1 },
       {

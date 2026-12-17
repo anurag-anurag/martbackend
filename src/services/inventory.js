@@ -28,6 +28,7 @@ export async function readInventory(product) {
 export async function recordMovement(line,actor) {
   return transaction(async session => {
     const product = await document(Product, line.product, session, 'Product');
+    requireThat(!product.deletedAt,409,'Restore the product from Trash before changing stock.');
     const inbound = ['stock-in','opening'].includes(line.type) || (line.type === 'adjustment' && line.direction === 'in');
     requireThat(line.type !== 'opening' || product.quantity === 0, 409, 'Opening stock is only available for empty inventory.');
     const reason = (line.reason || '').trim() || line.type.replace(/-/g, ' ');
@@ -50,6 +51,7 @@ export async function recordMovement(line,actor) {
 export async function syncBatchMrp(data, actor) {
   return transaction(async session => {
     const product = await document(Product, data.product, session, 'Product');
+    requireThat(!product.deletedAt,409,'Restore the product from Trash before changing stock.');
     const variantKey = data.variant || '';
     const variantObj = variantKey ? product.variants?.find(v => v.key === variantKey) : null;
     requireThat(!variantKey || variantObj, 404, 'Selected variant not found.');
@@ -93,6 +95,7 @@ export async function syncBatchMrp(data, actor) {
 export async function bulkUpdateVariantStock(data, actor) {
   return transaction(async session => {
     const product = await document(Product, data.product, session, 'Product');
+    requireThat(!product.deletedAt,409,'Restore the product from Trash before changing stock.');
     const sellable = await InventoryBatch.find({
       product: product.id,
       quantity: { $gt: 0 },

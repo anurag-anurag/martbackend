@@ -5,7 +5,7 @@ import { productAiUsage } from '../services/product-ai-storage.js';
 import { allow, STAFF, STOCK } from '../auth.js';
 import { limit } from '../middlewares/http.js';
 import { listCatalogueCategories, listCategories, createCategory, updateCategory, archiveCategory } from '../controllers/categories.js';
-import { searchCatalogue, getCatalogueProduct, listProducts, getProduct, nextProductSku, scanProduct, exportProducts, importProducts, bulkProducts, createProduct, updateProduct, archiveProduct, deleteProduct } from '../controllers/products.js';
+import { searchCatalogue, getCatalogueProduct, listProducts, getProduct, nextProductSku, scanProduct, exportProducts, importProducts, bulkProducts, createProduct, updateProduct, archiveProduct, deleteProduct, recoverProduct } from '../controllers/products.js';
 import { speechAudio, translateAdminText } from '../controllers/speech.js';
 import { productDescription } from '../services/product-specifications.js';
 
@@ -54,4 +54,6 @@ catalog.post('/admin/products/bulk', allow(...STOCK), bulkProducts);
 catalog.post('/admin/products', allow(...STOCK), createProduct);
 catalog.put('/admin/products/:id', allow(...STOCK), updateProduct);
 catalog.delete('/admin/products/:id', allow(...STOCK), archiveProduct);
+catalog.delete('/admin/products/:id/trash', allow(...STOCK), deleteProduct);
 catalog.delete('/admin/products/:id/permanent', allow(...STOCK), deleteProduct);
+catalog.post('/admin/products/:id/restore', allow(...STOCK), recoverProduct);
