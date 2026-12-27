@@ -1061,6 +1061,48 @@ test('visible cards advance their photos independently and identify unavailable 
   } finally {await page.close();}
 });
 
+test('editing a selling unit keeps input focus and preserves pack references', {timeout:60000}, async () => {
+  const category = await Category.findOne({ slug: 'grocery' });
+  const fixture = await Product.create({
+    sku: 'BROWSER-UNIT-EDIT', name: 'Selling Unit Fixture', category: category.id, unit: 'piece',
+    price: 5000, pricingMode: 'selling', multiUnitEnabled: true, variantSpecificUnits: true,
+    variantsEnabled: true, variantType: 'size',
+    variants: [{ key: 'regular', name: 'Regular', allowedUnitKeys: ['box-six'] }],
+    sellingUnits: [{ key: 'box-six', name: 'Box', nameHi: 'डिब्बा', conversion: 6000, price: 27000 }],
+    quantityOffersEnabled: true,
+    quantityRules: [{ key: 'two-boxes', unitKey: 'box-six', minQuantity: 2000, value: 50000 }],
+  });
+  const admin = await browser.newPage({ viewport: {width:1366,height:900}, reducedMotion:'reduce' });
+  try {
+    await admin.goto(url + '/admin/products');
+    await admin.getByLabel('Email',{exact:true}).fill(staff.email);
+    await admin.getByLabel('Password',{exact:true}).fill(staff.password);
+    await admin.getByRole('button',{name:'Sign in',exact:true}).click();
+    await admin.getByRole('row',{name:/Selling Unit Fixture/}).getByRole('button',{name:'Edit',exact:true}).click();
+    const form = admin.getByRole('dialog',{name:'Edit product',exact:true});
+    const config = form.locator('#unified-product-config');
+    if (await config.getAttribute('open') === null) await config.locator('summary').first().click();
+    await form.getByRole('button',{name:'Packets / boxes (selling units)',exact:true}).click();
+    await chooseOption(form.getByLabel('Unit type',{exact:true}), 'packet');
+    const name = form.getByLabel('Selling unit name',{exact:true});
+    await name.click();
+    await admin.keyboard.press('ControlOrMeta+a');
+    await admin.keyboard.type('Family box of six');
+    assert.equal(await name.inputValue(),'Family box of six');
+    assert.ok(await name.evaluate(input => input === document.activeElement));
+    await form.getByRole('button',{name:'Save',exact:true}).click();
+    await form.waitFor({state:'hidden'});
+    const saved = await Product.findById(fixture.id).lean();
+    assert.equal(saved.sellingUnits[0].name,'Family box of six');
+    assert.equal(saved.sellingUnits[0].nameHi,'डिब्बा');
+    assert.equal(saved.sellingUnits[0].key,'box-six');
+    assert.equal(saved.quantityRules[0].unitKey,'box-six');
+    assert.deepEqual(saved.variants[0].allowedUnitKeys,['box-six']);
+  } finally {
+    await admin.close();
+  }
+});
+
 test('Owner pricing, public branding and notification preferences work across portals',{timeout:90000},async()=>{
   const context=await browser.newContext({viewport:{width:1366,height:900},colorScheme:'light',reducedMotion:'reduce'});
   await context.addInitScript(()=>{
