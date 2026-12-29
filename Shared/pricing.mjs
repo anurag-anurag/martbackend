@@ -133,10 +133,12 @@ export function hasMultiAttributes(product) {
 export function productActiveSellingUnits(product, variantKey = '', policy = {}) {
   if (policy?.multiUnitSelling === false || !product?.multiUnitEnabled) return [];
   const all = (product.sellingUnits || []).filter(unit => unit.active !== false);
-  if (!product.variantSpecificUnits || !variantKey) return all;
-  const matchedVariant = (product.variants || []).find(row => row.key === variantKey);
-  if (!matchedVariant || !Array.isArray(matchedVariant.allowedUnitKeys)) return all;
-  const allowed = new Set(matchedVariant.allowedUnitKeys);
+  if (!product.variantSpecificUnits) return all;
+  const keys = variantKey
+    ? (product.variants || []).find(row => row.key === variantKey)?.allowedUnitKeys
+    : product.baseAllowedUnitKeys;
+  if (!Array.isArray(keys)) return hasGroupedSizes(product) ? [] : all;
+  const allowed = new Set(keys);
   return all.filter(unit => allowed.has(unit.key));
 }
 
@@ -152,7 +154,16 @@ export function isSharedShadeProduct(product) {
 export function requiresVariantSelection(product) {
   const active = activeProductVariants(product);
   if (!active.length) return false;
-  return product?.variantSelectionRequired === true;
+  return product?.variantSelectionRequired === true || hasGroupedSizes(product);
+}
+
+export function hasSeparateBaseSize(product) {
+  return variantTypeSlug(product) === 'size' && Number(product?.netQuantity) > 0
+    && Boolean(product?.netUnit) && activeProductVariants(product).length > 0;
+}
+
+export function hasGroupedSizes(product) {
+  return variantTypeSlug(product) === 'size' && activeProductVariants(product).some(variant => Boolean(variant.sizeGroup?.trim()));
 }
 
 export function hasIndividualVariantStock(product) {
@@ -217,15 +228,8 @@ export function baseUnitQuote(product, variant = '', day = retailDay()) {
 export function resolveSellingUnit(product, variant = '', sellUnitKey = '', policy = {}, day = retailDay()) {
   const baseQuote = baseUnitQuote(product, variant, day);
   if (!baseQuote) return null;
-  const multiAllowed = policy.multiUnitSelling !== false && product.multiUnitEnabled === true;
-  const matchedVariant = variant ? product.variants?.find(row => row.key === variant) : null;
-  const variantAllowedUnits = product.variantSpecificUnits && Array.isArray(matchedVariant?.allowedUnitKeys)
-    ? new Set(matchedVariant.allowedUnitKeys)
-    : null;
-  if (sellUnitKey && multiAllowed) {
-    const unit = product.sellingUnits?.find(row =>
-      row.key === sellUnitKey && row.active !== false && (!variantAllowedUnits || variantAllowedUnits.has(row.key)),
-    );
+  if (sellUnitKey) {
+    const unit = productActiveSellingUnits(product, variant, policy).find(row => row.key === sellUnitKey);
     if (unit) {
       const packPrice = unit.price;
       const conversion = unit.conversion;
@@ -234,6 +238,7 @@ export function resolveSellingUnit(product, variant = '', sellUnitKey = '', poli
       const originalUnit = Math.max(packPrice, unitMrp, baseNormal);
       return {
         key: unit.key,
+        variantKey: variant,
         name: unit.name,
         nameHi: unit.nameHi || unit.name,
         conversion,
@@ -250,6 +255,7 @@ export function resolveSellingUnit(product, variant = '', sellUnitKey = '', poli
   }
   return {
     key: '',
+    variantKey: variant,
     name: product.unit || 'piece',
     nameHi: product.unit || 'piece',
     conversion: 1000,
@@ -281,9 +287,9 @@ function buildCandidates(product, unitInfo, day, policy) {
     policy.multiUnitSelling !== false &&
     policy.autoPackConversion !== false;
 
-  if (allowAutoPack && Array.isArray(product.sellingUnits)) {
-    for (const unit of product.sellingUnits) {
-      if (unit.active === false || unit.autoConvert === false) continue;
+  if (allowAutoPack) {
+    for (const unit of productActiveSellingUnits(product, unitInfo.variantKey, policy)) {
+      if (unit.autoConvert === false) continue;
       if (unit.conversion <= 1000 || unit.conversion % 1000 !== 0) continue;
       const packUnits = unit.conversion / 1000;
       if (unit.price >= 0 && unit.price < singlePrice * packUnits) {
@@ -292,7 +298,7 @@ function buildCandidates(product, unitInfo, day, policy) {
           cost: unit.price,
           repeatable: true,
           kind: 'pack',
-          title: `1 ${unit.name} (${packUnits} ${product.unit})`,
+          title: unit.name.toLowerCase() === product.unit?.toLowerCase() ? `Pack of ${packUnits}` : unit.name,
         });
       }
     }
@@ -305,9 +311,13 @@ function buildCandidates(product, unitInfo, day, policy) {
 
   const tierCandidates = [];
   if (allowOffers) {
+    const variantKey = unitInfo.variantKey || '';
+    const sizeGroup = product.variants?.find(variant => variant.key === variantKey)?.sizeGroup?.toLowerCase();
     for (const rule of product.quantityRules) {
       if (!ruleActiveOn(rule, day)) continue;
       if ((rule.unitKey || '') !== unitKey) continue;
+      if (rule.variantKey !== undefined && rule.variantKey !== variantKey) continue;
+      if (rule.sizeGroup && rule.sizeGroup.toLowerCase() !== sizeGroup) continue;
       if (rule.minQuantity < 1000 || rule.minQuantity % 1000 !== 0) continue;
       const size = rule.minQuantity / 1000;
       if (rule.offerType === 'bundle-total') {
@@ -635,9 +645,9 @@ export function packMetrics(singlePrice = 0, singleCost = 0, unit = {}) {
   };
 }
 
-export function offerHint(product, sellUnitKey = '', currentSellQty = 1000, availableBaseQty = 0, day = retailDay(), policy = {}) {
+export function offerHint(product, sellUnitKey = '', currentSellQty = 1000, availableBaseQty = 0, day = retailDay(), policy = {}, variant = '') {
   if (policy.showOfferSuggestions === false) return null;
-  const unitInfo = resolveSellingUnit(product, '', sellUnitKey, policy, day);
+  const unitInfo = resolveSellingUnit(product, variant, sellUnitKey, policy, day);
   if (!unitInfo) return null;
   const currentWhole = currentSellQty % 1000 === 0 ? currentSellQty / 1000 : 0;
   if (!currentWhole) return null;

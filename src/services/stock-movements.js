@@ -1,4 +1,4 @@
-import { divider, isWholeUnit, requiresVariantSelection, variantTypeLabel } from '../../Shared/pricing.mjs';
+import { divider, hasSeparateBaseSize, isWholeUnit, requiresVariantSelection, variantTypeLabel } from '../../Shared/pricing.mjs';
 import { InventoryBatch, InventoryMovement, Product } from '../models.js';
 import { audit, transaction } from '../db.js';
 import { reportFailure } from '../utils/operational-log.js';
@@ -209,7 +209,8 @@ export async function removeStock(product, line, context) {
     !line.batchId &&
     !line.variant &&
     batches.length === 0 &&
-    !requiresVariantSelection(product)
+    !requiresVariantSelection(product) &&
+    !hasSeparateBaseSize(product)
   ) {
     const activeVars = (product.variants || []).filter(v => !v.archived && v.active !== false);
     const activeKeys = activeVars.map(v => v.key);

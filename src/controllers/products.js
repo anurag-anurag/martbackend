@@ -30,15 +30,22 @@ export const getCatalogueProduct=async (req,res)=>res.json(await catalogueItem(v
 function buildAdminSearchFilter(rawQuery = '') {
   const q = String(rawQuery || '').trim();
   if (!q) return {};
-  const basic = ['sku','scanCodes','name','nameHi','brand','tags','searchKeywords'].map(field => ({
-    [field]: { $regex: escapeRegex(q), $options: 'i' },
-  }));
+  const textMatch = { $regex: escapeRegex(q), $options: 'i' };
+  const codeFields = ['sku','barcode','scanCodes'];
+  const basic = [...codeFields,'name','nameHi','brand','tags','searchKeywords'].map(field => ({ [field]: textMatch }));
   const compact = q.replace(/[\s\-_]+/g, '');
+  let codeMatch = textMatch;
   if (compact.length >= 2) {
     const fuzzySkuPattern = compact.split('').map(ch => escapeRegex(ch)).join('[\\s\\-_]*');
-    basic.push({ sku: { $regex: fuzzySkuPattern, $options: 'i' } });
-    basic.push({ scanCodes: { $regex: fuzzySkuPattern, $options: 'i' } });
+    codeMatch = { $regex: fuzzySkuPattern, $options: 'i' };
+    basic.push(...codeFields.map(field => ({ [field]: codeMatch })));
   }
+  basic.push(
+    { variants: { $elemMatch: { archived: { $ne: true }, active: { $ne: false },
+      $or: [{ name: textMatch }, { sku: codeMatch }, { barcode: codeMatch }] } } },
+    { sellingUnits: { $elemMatch: { active: { $ne: false },
+      $or: [{ name: textMatch }, { barcode: codeMatch }] } } },
+  );
   const tokens = q.split(/\s+/).filter(token => token.length >= 2);
   if (tokens.length > 1) {
     basic.push({
@@ -135,7 +142,7 @@ export const importProducts = async (req,res) => {
       for (const key of Object.keys(row)) {
         if (row[key] === '') delete row[key];
         else if (['purchasePrice','price','mrp','discount','tax','threshold','netQuantity'].includes(key)) row[key] = Number(row[key]);
-        else if (['images','variants','sellingUnits','quantityRules','unitSettings','spinImages','tags','searchKeywords'].includes(key)) row[key] = JSON.parse(row[key]);
+        else if (['images','variants','sellingUnits','quantityRules','unitSettings','spinImages','tags','searchKeywords','baseAllowedUnitKeys'].includes(key)) row[key] = JSON.parse(row[key]);
         else if (['featured','newArrival','inOffer','modelIllustrative','multiUnitEnabled','autoPackPricing','quantityOffersEnabled','sealedPackTracking'].includes(key) && ['true','false'].includes(row[key])) row[key] = row[key] === 'true';
       }
       return v.validate(v.product, row);

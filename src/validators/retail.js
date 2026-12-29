@@ -36,6 +36,8 @@ const sellingUnitSchema = z.object({
 const quantityRuleSchema = z.object({
   key: required(40).regex(/^[a-zA-Z0-9_-]+$/),
   unitKey: string(36).default(''),
+  variantKey: string(40).optional(),
+  sizeGroup: required(40).optional(),
   minQuantity: z.number().int().min(1000).max(100_000_000),
   offerType: z.enum(['bundle-total', 'per-unit', 'percent']).default('bundle-total'),
   value: money,
@@ -45,6 +47,9 @@ const quantityRuleSchema = z.object({
   endDate: z.iso.date().or(z.literal('')).optional(),
   active: z.boolean().optional(),
 }).strict().superRefine((rule, ctx) => {
+  if (rule.sizeGroup && rule.variantKey !== undefined) {
+    ctx.addIssue({ code: 'custom', path: ['sizeGroup'], message: 'Choose a size group or one variant for this offer.' });
+  }
   if (rule.offerType === 'percent' && rule.value > 10000) {
     ctx.addIssue({ code: 'custom', path: ['value'], message: 'Percentage discount cannot exceed 100%.' });
   }
@@ -66,6 +71,7 @@ export const product = z.object({
   variantType: string(40).optional(),
   sameVariantPrice: z.boolean().optional(),
   variantSpecificUnits: z.boolean().optional(),
+  baseAllowedUnitKeys: z.array(required(36)).max(20).optional(),
   variantAttributes: z.array(z.object({
     name: required(40),
     displayType: z.enum(['image', 'color', 'size', 'text', 'dropdown']).default('text'),
@@ -76,6 +82,7 @@ export const product = z.object({
     sku: string(60).transform(value => value ? value.toUpperCase() : '').optional(),
     name: required(120),
     variantType: string(40).optional(),
+    sizeGroup: string(40).optional(),
     images: z.array(image).max(10).optional(),
     color: z.string().regex(/^#[0-9a-fA-F]{6}$/).or(z.literal('')).optional(),
     size: string(40).optional(),
@@ -121,6 +128,12 @@ export const product = z.object({
     if (rule.unitKey && !unitKeys.has(rule.unitKey)) {
       ctx.addIssue({ code: 'custom', path: ['quantityRules'], message: 'Quantity rule references an unknown selling unit.' });
     }
+    if (rule.variantKey && !variants.some(variant => variant.key === rule.variantKey)) {
+      ctx.addIssue({ code: 'custom', path: ['quantityRules'], message: 'Quantity rule references an unknown variant.' });
+    }
+    if (rule.sizeGroup && !variants.some(variant => variant.sizeGroup?.toLowerCase() === rule.sizeGroup.toLowerCase())) {
+      ctx.addIssue({ code: 'custom', path: ['quantityRules'], message: 'Quantity rule references an unknown size group.' });
+    }
   }
   const attrList = value.variantAttributes || [];
   if (new Set(attrList.map(a => a.name.toLowerCase())).size !== attrList.length) {
@@ -136,6 +149,9 @@ export const product = z.object({
     if (v.allowedUnitKeys?.some(uk => !unitKeys.has(uk))) {
       ctx.addIssue({ code: 'custom', path: ['variants'], message: 'Variant references an unknown selling unit.' });
     }
+  }
+  if (value.baseAllowedUnitKeys?.some(key => !unitKeys.has(key))) {
+    ctx.addIssue({ code: 'custom', path: ['baseAllowedUnitKeys'], message: 'Base size references an unknown selling unit.' });
   }
 });
 const item = z.object({ product: id, variant: string(40).default(''), sellUnit: string(36).default(''), quantity });

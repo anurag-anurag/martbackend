@@ -444,6 +444,58 @@ test('product validator enforces unique variant SKUs and barcodes plus MRP >= se
   assert.equal(productSchema.safeParse(badMrp).success, false);
 });
 
+test('automatic pack prices and savings use only the packs assigned to the selected size', () => {
+  const soap = {
+    name: 'Soap',
+    category: '507f1f77bcf86cd799439011',
+    unit: 'piece', price: 900, pricingMode: 'selling',
+    multiUnitEnabled: true, autoPackPricing: true, variantSpecificUnits: true,
+    baseAllowedUnitKeys: ['small-pack'],
+    variantsEnabled: true, variantType: 'size',
+    variants: [
+      { key: 'medium', name: '85 g', price: 1800, allowedUnitKeys: ['medium-pack'] },
+      { key: 'large', name: '100 g', price: 2500, allowedUnitKeys: [] },
+    ],
+    sellingUnits: [
+      { key: 'small-pack', name: 'Pack of 12', conversion: 12000, price: 10500 },
+      { key: 'medium-pack', name: 'Pack of 12', conversion: 12000, price: 12000 },
+    ],
+  };
+  assert.equal(productSchema.safeParse(soap).success, true);
+  assert.equal(productSchema.safeParse({ ...soap, baseAllowedUnitKeys: ['missing'] }).success, false);
+  assert.deepEqual(productActiveSellingUnits(soap).map(unit => unit.key), ['small-pack']);
+  assert.equal(priceLine(soap, '', 12000).total, 10500);
+  assert.equal(priceLine(soap, 'medium', 12000).total, 12000);
+  assert.equal(priceLine(soap, 'large', 12000).total, 30000);
+  assert.equal(offerHint(soap, '', 1000, 12000).savings, 300);
+  assert.equal(offerHint(soap, '', 1000, 12000, undefined, {}, 'medium').savings, 9600);
+  assert.equal(offerHint(soap, '', 1000, 12000, undefined, {}, 'large'), null);
+  assert.equal(productActiveSellingUnits({ ...soap, variantSpecificUnits: false }, 'large').length, 2);
+});
+
+test('group offers follow size groups and variant offers apply only to the selected variant', () => {
+  const soap = {
+    name: 'Soap', category:'507f1f77bcf86cd799439011', unit:'piece', price:900, pricingMode:'selling',
+    variantsEnabled:true, variantType:'size', quantityOffersEnabled:true,
+    variants:[
+      {key:'jasmine',name:'Jasmine',sizeGroup:'Small',price:900},
+      {key:'rose',name:'Rose',sizeGroup:'Small',price:1100},
+      {key:'medium',name:'Medium',sizeGroup:'Medium',price:1800},
+    ],
+    quantityRules:[
+      {key:'small-dozen',sizeGroup:'small',offerType:'bundle-total',minQuantity:12000,value:10500},
+      {key:'rose-dozen',variantKey:'rose',offerType:'bundle-total',minQuantity:12000,value:10200},
+    ],
+  };
+  assert.equal(productSchema.safeParse(soap).success,true);
+  assert.equal(requiresVariantSelection(soap),true);
+  assert.equal(priceLine(soap,'jasmine',12000).total,10500);
+  assert.equal(priceLine(soap,'rose',12000).total,10200);
+  assert.equal(priceLine(soap,'medium',12000).total,21600);
+  assert.equal(offerHint(soap,'',1000,12000,undefined,{},'medium'),null);
+  assert.equal(productSchema.safeParse({...soap,quantityRules:[{...soap.quantityRules[0],variantKey:'rose'}]}).success,false);
+});
+
 test('multi-attribute combinations and variant-specific selling units validate and price accurately', () => {
   const comboProduct = {
     name: 'Plush Combo',

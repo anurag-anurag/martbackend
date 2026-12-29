@@ -1,4 +1,4 @@
-import { applyBatchMrpToProduct, normalizeVariantSnapshot, priceLine, requiresVariantSelection, retailDay, variantTypeLabel } from '../../Shared/pricing.mjs';
+import { applyBatchMrpToProduct, normalizeVariantSnapshot, priceLine, productActiveSellingUnits, requiresVariantSelection, retailDay, variantTypeLabel } from '../../Shared/pricing.mjs';
 import { Customer, InventoryBatch, Payment, Product, Sale, ShoppingRequest, StoreSettings } from '../models.js';
 import { audit, transaction } from '../db.js';
 import { dateKey, fingerprint, invoiceCode, requireThat, sellableFilter } from '../domain.js';
@@ -62,6 +62,8 @@ export async function checkout(data, user, zone, whatsappReady=false) {
       const variantSnap = normalizeVariantSnapshot(matchedVariant, pricedProduct);
       const taxRate = settings.taxEnabled ? pricedProduct.tax : 0;
       const sellUnit = line.sellUnit || '';
+      requireThat(!sellUnit || productActiveSellingUnits(pricedProduct, line.variant, unitPolicy).some(unit => unit.key === sellUnit),
+        422, 'This pack is unavailable for the selected size or variant of ' + product.name + '.');
       const totals=priceLine(pricedProduct,line.variant,line.quantity,taxRate,line.discount,day,{sellUnit,unitQuantity:line.quantity,policy:unitPolicy});
       const { cost, allocations, sealedPack } = await removeStock(product, { ...line, sellUnit: totals.sellUnit, quantity: totals.sellQuantity }, { session, type: 'sale', actor: user, reference: number });
       items.push({

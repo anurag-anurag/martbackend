@@ -1,5 +1,5 @@
 import { indianMobile } from '../../Shared/shopping.mjs';
-import { effectiveStockVariant, normalizeVariantSnapshot, priceLine, requiresVariantSelection, retailDay, variantTypeLabel } from '../../Shared/pricing.mjs';
+import { effectiveStockVariant, hasSeparateBaseSize, normalizeVariantSnapshot, priceLine, productActiveSellingUnits, requiresVariantSelection, retailDay, variantTypeLabel } from '../../Shared/pricing.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import QRCode from 'qrcode';
 import { Customer,Product, ShoppingRequest,StoreSettings } from '../models.js';
@@ -37,7 +37,7 @@ export function quoteSignature(items) {
   return fingerprint(items.map(item=>[String(item.product),item.variant||'',item.sellUnit||'',item.sellQuantity??item.quantity,item.quantity,item.unitPrice,item.sellingPrice,item.originalUnit,item.total,item.tax]).sort((a,b)=>String(a[0]+a[1]+a[2]).localeCompare(String(b[0]+b[1]+b[2]))));
 }
 export async function quoteItems(items,taxEnabled,{session,zone,policy}={}) {
-  const rows=await Product.find({_id:{$in:items.map(item=>item.product)},status:'active'}).select('name price tax mrp previousMrp mrpUpdatedAt discount pricingMode offerTitle offerStart offerEnd unit variants variantsEnabled variantType variantSelectionRequired images multiUnitEnabled autoPackPricing quantityOffersEnabled sealedPackTracking sellingUnits quantityRules unitSettings category subcategory').session(session||null).lean();
+  const rows=await Product.find({_id:{$in:items.map(item=>item.product)},status:'active'}).select('name price tax mrp previousMrp mrpUpdatedAt discount pricingMode offerTitle offerStart offerEnd unit netQuantity netUnit variants variantsEnabled variantType variantSelectionRequired variantSpecificUnits baseAllowedUnitKeys images multiUnitEnabled autoPackPricing quantityOffersEnabled sealedPackTracking sellingUnits quantityRules unitSettings category subcategory').session(session||null).lean();
   const byId=new Map((await augment(rows)).map(row=>[String(row._id),row]));
   const unitPolicy=policy||unitPolicyOf(await StoreSettings.findOne({key:'store'}).session(session||null).lean());
   const day=retailDay(new Date(),zone);
@@ -48,12 +48,12 @@ export async function quoteItems(items,taxEnabled,{session,zone,policy}={}) {
     const missingSelection=!!product && !item.variant && requiresVariantSelection(product);
     const sellUnit=item.sellUnit||'';
     const sellQuantity=item.sellQuantity??item.quantity;
-    const validSellUnit=!sellUnit||(unitPolicy.multiUnitSelling!==false&&product?.multiUnitEnabled===true&&product?.sellingUnits?.some(u=>u.key===sellUnit&&u.active!==false));
+    const validSellUnit=!sellUnit||productActiveSellingUnits(product,item.variant,unitPolicy).some(unit=>unit.key===sellUnit);
     const valid=!!product && variantActive && !missingSelection && validSellUnit;
     const quoted=valid?priceLine(product,item.variant,sellQuantity,taxEnabled?product.tax:0,0,day,{sellUnit,unitQuantity:sellQuantity,policy:unitPolicy}):null;
     const variantKey=effectiveStockVariant(product,item.variant)||'base';
     let baseAvailable=product?.stock?.[variantKey]||0;
-    const useTotalVariantFallback=!!product && !item.variant && !requiresVariantSelection(product) && baseAvailable<=0 && (product?.available||0)>0;
+    const useTotalVariantFallback=!!product && !item.variant && !requiresVariantSelection(product) && !hasSeparateBaseSize(product) && baseAvailable<=0 && (product?.available||0)>0;
     if(useTotalVariantFallback && !product.sealedPackTracking){
       baseAvailable=product.available;
     }

@@ -19,6 +19,7 @@ import { getConfig } from '../src/config.js';
 import { connect,transaction } from '../src/db.js';
 import { attachLive } from '../src/live.js';
 import { createFirstOwner } from '../src/services/owner-setup.js';
+import { quoteItems } from '../src/services/shopping-requests.js';
 import { Category,Product,Sale,ShoppingRequest,StoreSettings } from '../src/models.js';
 import { addStock } from '../src/inventory.js';
 
@@ -1100,6 +1101,160 @@ test('editing a selling unit keeps input focus and preserves pack references', {
     assert.deepEqual(saved.variants[0].allowedUnitKeys,['box-six']);
   } finally {
     await admin.close();
+  }
+});
+
+test('size-specific packs save in Admin and follow the selected storefront size', {timeout:90000}, async () => {
+  const category = await Category.findOne({ slug: 'grocery' });
+  const fixture = await Product.create({
+    sku: 'BROWSER-SOAP', name: 'Pack Pricing Soap', category: category.id, unit: 'piece',
+    netQuantity: 40, netUnit: 'g', price: 900, pricingMode: 'selling',
+    multiUnitEnabled: true, autoPackPricing: true, variantSpecificUnits: true, baseAllowedUnitKeys: [],
+    variantsEnabled: true, variantType: 'size',
+    variants: [
+      { key: 'medium', name: '85 g', price: 1800, isDefault: true, allowedUnitKeys: [] },
+      { key: 'large', name: '100 g', price: 2500, allowedUnitKeys: ['small-pack', 'medium-pack'] },
+    ],
+    sellingUnits: [
+      { key: 'small-pack', name: 'Piece', conversion: 12000, price: 10500 },
+      { key: 'medium-pack', name: 'Piece', conversion: 12000, price: 12000 },
+    ],
+  });
+  await transaction(async session => {
+    for (const variant of ['', 'medium', 'large']) {
+      await addStock(fixture, {variant, quantity: 24000}, {session, type: 'opening'});
+    }
+  });
+  const admin = await browser.newPage({ viewport: {width:1366,height:900}, reducedMotion:'reduce' });
+  const customerPage = await browser.newPage({ viewport: {width:390,height:844}, reducedMotion:'reduce' });
+  try {
+    await admin.goto(url + '/admin/products');
+    await admin.getByLabel('Email',{exact:true}).fill(staff.email);
+    await admin.getByLabel('Password',{exact:true}).fill(staff.password);
+    await admin.getByRole('button',{name:'Sign in',exact:true}).click();
+    await admin.getByRole('row',{name:/Pack Pricing Soap/}).getByRole('button',{name:'Edit',exact:true}).click();
+    const form = admin.getByRole('dialog',{name:'Edit product',exact:true});
+    const config = form.locator('#unified-product-config');
+    if (await config.getAttribute('open') === null) await config.locator('summary').first().click();
+    await form.getByRole('button',{name:'Packets / boxes (selling units)',exact:true}).click();
+    const assignments = form.getByRole('group',{name:'Available sizes',exact:true});
+    await assignments.nth(0).getByRole('checkbox',{name:'40 g (base size)',exact:true}).check();
+    await assignments.nth(0).getByRole('checkbox',{name:'100 g',exact:true}).uncheck();
+    await assignments.nth(1).getByRole('checkbox',{name:'85 g',exact:true}).check();
+    await assignments.nth(1).getByRole('checkbox',{name:'100 g',exact:true}).uncheck();
+    await form.getByRole('button',{name:'Save',exact:true}).click();
+    await form.waitFor({state:'hidden'});
+    const saved = await Product.findById(fixture.id).lean();
+    assert.deepEqual(saved.baseAllowedUnitKeys,['small-pack']);
+    assert.deepEqual(saved.variants.map(variant => variant.allowedUnitKeys),[['medium-pack'],[]]);
+    const [base, medium, wrongSize] = await quoteItems([
+      { product: fixture.id, variant: '', sellUnit: 'small-pack', quantity: 1000 },
+      { product: fixture.id, variant: 'medium', sellUnit: 'medium-pack', quantity: 1000 },
+      { product: fixture.id, variant: 'large', sellUnit: 'small-pack', quantity: 1000 },
+    ], false);
+    assert.equal(base.total,10500);
+    assert.equal(medium.total,12000);
+    assert.equal(wrongSize.active,false);
+
+    await customerPage.goto(url);
+    await customerPage.getByRole('button',{name:/^Product details.*Pack Pricing Soap$/}).click();
+    const detail = customerPage.getByRole('dialog',{name:'Pack Pricing Soap',exact:true});
+    const sizes = detail.getByRole('group',{name:'Pack size',exact:true});
+    const packs = detail.getByRole('group',{name:'Buy by',exact:true});
+    await visible(detail.getByText('₹9',{exact:true}));
+    assert.equal(await sizes.getByRole('button',{name:'40 g',exact:true}).getAttribute('aria-pressed'),'true');
+    assert.equal(await packs.getByRole('button').count(),1);
+    await packs.getByRole('button',{name:/Pack of 12.*₹105/}).click();
+    await visible(detail.getByRole('button',{name:'Buy single piece',exact:true}));
+    await sizes.getByRole('button',{name:'85 g',exact:true}).click();
+    await visible(detail.getByText('₹18',{exact:true}));
+    assert.equal(await packs.getByRole('button',{name:/₹105/}).count(),0);
+    await packs.getByRole('button',{name:/Pack of 12.*₹120/}).click();
+    await detail.getByRole('button',{name:'Buy single piece',exact:true}).click();
+    await visible(detail.getByText('₹18',{exact:true}));
+    await sizes.getByRole('button',{name:'100 g',exact:true}).click();
+    await visible(detail.getByText('₹25',{exact:true}));
+    assert.equal(await packs.count(),0);
+  } finally {
+    await Promise.all([admin.close(), customerPage.close()]);
+  }
+});
+
+test('grouped sizes and per-variant offers work in product edit and mobile storefront',{timeout:90000},async()=>{
+  const category = await Category.findOne({slug:'grocery'});
+  const fixture = await Product.create({
+    sku:'BROWSER-LUX-SIZES', name:'Lux Glow Bathing Bar', category:category.id, unit:'piece', price:900,
+    pricingMode:'selling', variantsEnabled:true, variantType:'size', variantSelectionRequired:true,
+    variants:[
+      {key:'jasmine',name:'Jasmine',sizeGroup:'Small',price:900},
+      {key:'rose',name:'Rose',sizeGroup:'Small',price:1100},
+      {key:'aloe',name:'Aloe',sizeGroup:'Small',price:1200},
+      {key:'medium',name:'Medium',sizeGroup:'Medium',price:1800},
+      {key:'large',name:'Large',sizeGroup:'Large',price:2500},
+    ],
+  });
+  await transaction(async session=>{
+    for (const {key} of fixture.variants) await addStock(fixture,{variant:key,quantity:24000},{session,type:'opening'});
+  });
+  const admin = await browser.newPage({viewport:{width:1440,height:1000},reducedMotion:'reduce'});
+  const mobile = await browser.newPage({viewport:{width:390,height:844},reducedMotion:'reduce'});
+  const screen = (name, locator) => process.env.BROWSER_SCREENSHOT_DIR
+    ? locator.screenshot({path:path.join(process.env.BROWSER_SCREENSHOT_DIR,name+'.png')})
+    : Promise.resolve();
+  try {
+    await admin.goto(url+'/admin/products');
+    await admin.getByLabel('Email',{exact:true}).fill(staff.email);
+    await admin.getByLabel('Password',{exact:true}).fill(staff.password);
+    await admin.getByRole('button',{name:'Sign in',exact:true}).click();
+    const productRow = admin.getByRole('row',{name:/Lux Glow Bathing Bar/});
+    await visible(productRow);
+    await screen('01-edit-product',productRow);
+    await productRow.getByRole('button',{name:'Edit',exact:true}).click();
+    const editor = admin.getByRole('dialog',{name:'Edit product',exact:true});
+    const configuration = editor.locator('#unified-product-config');
+    if (await configuration.getAttribute('open') === null) await configuration.locator('summary').first().click();
+    const sizeSection = editor.locator('#upc-size-variants');
+    await sizeSection.locator('summary').click();
+    const sizeGroup = editor.getByRole('textbox',{name:'Size group',exact:true});
+    assert.equal(await sizeGroup.first().inputValue(),'Small');
+    await editor.getByLabel('Variant name',{exact:true}).nth(2).fill('Aloe Fresh');
+    await screen('02-size-variants',sizeSection);
+    const offerSection = editor.locator('#upc-quantity-pricing');
+    await offerSection.locator('summary').click();
+    await editor.getByRole('button',{name:'Add offer rule',exact:true}).click();
+    await chooseOption(editor.getByLabel('Offer applies to',{exact:true}),'Small · Jasmine only');
+    await editor.getByLabel('Minimum quantity',{exact:true}).fill('12');
+    await editor.getByLabel('Offer total price ₹',{exact:true}).fill('105');
+    await screen('03-quantity-offer',offerSection);
+    await editor.getByRole('button',{name:'Save',exact:true}).click();
+    await editor.waitFor({state:'hidden'});
+    const saved = await Product.findById(fixture.id).lean();
+    assert.equal(saved.quantityRules[0].variantKey,'jasmine');
+    assert.equal(saved.variants[2].name,'Aloe Fresh');
+    const quotes = await quoteItems(['jasmine','rose','medium','large'].map(variant=>({product:fixture.id,variant,quantity:12000})),false);
+    assert.deepEqual(quotes.map(quote=>quote.total),[10500,13200,21600,30000]);
+
+    await mobile.goto(url);
+    const card = mobile.locator('.product-card').filter({hasText:'Lux Glow Bathing Bar'});
+    await visible(card.getByText('₹9',{exact:true}));
+    await card.getByRole('button',{name:/^Product details/}).click();
+    const detail = mobile.getByRole('dialog',{name:'Lux Glow Bathing Bar',exact:true});
+    const header = detail.locator('.dialog-heading, .mobile-screen-header');
+    await visible(header.getByRole('button',{name:'Ask SIA about this product',exact:true}));
+    const sizes = detail.getByRole('group',{name:'Size',exact:true});
+    const options = detail.getByRole('group',{name:'Variant',exact:true});
+    assert.equal(await sizes.getByRole('button',{pressed:true}).count(),0);
+    await sizes.getByRole('button',{name:'Small',exact:true}).click();
+    assert.equal(await options.getByRole('button').count(),3);
+    await visible(detail.getByRole('button',{name:'Apply',exact:true}));
+    await options.getByRole('button',{name:/Rose/}).click();
+    await visible(detail.getByText('₹11',{exact:true}).first());
+    assert.equal(await detail.getByRole('button',{name:'Apply',exact:true}).count(),0);
+    await sizes.getByRole('button',{name:'Medium',exact:true}).click();
+    assert.equal(await options.count(),0);
+    await visible(detail.getByText('₹18',{exact:true}));
+  } finally {
+    await Promise.all([admin.close(),mobile.close()]);
   }
 });
 

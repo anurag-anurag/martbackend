@@ -23,6 +23,7 @@ export async function notify(io, data) {
 }
 export async function stockAlerts(io, ids) {
   io?.of('/showroom').emit('catalogue:changed');
+  if (ids.length) io?.to(STOCK.map(role => 'role:' + role)).emit('inventory:changed');
   const settings = await StoreSettings.findOne({ key: 'store' }).lean();
   if (!settings?.alerts.stock) return;
   const products = await Product.find({ _id: { $in: ids }, status: 'active' }).lean();

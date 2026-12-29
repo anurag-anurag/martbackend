@@ -1,4 +1,4 @@
-import { effectiveStockVariant, isWholeUnit, priceLine, requiresVariantSelection, resolveSellingUnit } from '../../Shared/pricing.mjs';
+import { effectiveStockVariant, hasSeparateBaseSize, isWholeUnit, priceLine, productActiveSellingUnits, requiresVariantSelection, resolveSellingUnit } from '../../Shared/pricing.mjs';
 import { catalogue, catalogueItem } from './catalogue-view.js';
 import { publicCategories } from './categories.js';
 import { publicStoreSettings } from './settings.js';
@@ -30,7 +30,7 @@ const navigationCommand = /^(?:(?:please|can you|could you)\s+)?(?:open|go to|ta
 function stockFor(row, variant, unit) {
   const stockKey = effectiveStockVariant(row, variant) || 'base';
   let amount = row.stock?.[stockKey] || 0;
-  const useTotalFallback = !variant && !requiresVariantSelection(row) && amount <= 0 && (row.available || 0) > 0;
+  const useTotalFallback = !variant && !requiresVariantSelection(row) && !hasSeparateBaseSize(row) && amount <= 0 && (row.available || 0) > 0;
   if (row.sealedPackTracking) {
     if (useTotalFallback) {
       const keys = (row.variants || []).filter(v => !v.archived && v.active !== false).map(v => v.key);
@@ -47,8 +47,8 @@ function unitFor(row, options, settings, variant) {
   const policy = settings.unitPricing;
   const base = { key: '', name: row.unit || 'piece', conversion: 1000 };
   if (options.baseUnit) return base;
-  const extra = policy.multiUnitSelling && (row.unitSettings?.customerUnitSelection ?? policy.customerUnitSelection) && row.multiUnitEnabled
-    ? (row.sellingUnits || []).filter(unit => unit.active !== false) : [];
+  const extra = (row.unitSettings?.customerUnitSelection ?? policy.customerUnitSelection)
+    ? productActiveSellingUnits(row, variant, policy) : [];
   if (options.sellUnit) return extra.find(unit => unit.key === options.sellUnit);
   if (options.unit) {
     const name = unitAliases.get(options.unit) || options.unit;
