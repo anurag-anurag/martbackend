@@ -44,7 +44,7 @@ export async function workGeneration(engine,dir,shutdown,io,media=createMediaSto
   const now=new Date();
   await GenerationJob.updateMany({status:{$in:['processing','generated']},leaseUntil:{$lte:now}},{$set:{status:'failed',error:'Generation was interrupted. Retry to run it again.'}});
   const leaseToken=randomUUID();
-  const job=await GenerationJob.findOneAndUpdate({status:'queued',cancelRequested:false},{$set:{status:'processing',progress:12,leaseToken,leaseUntil:new Date(+now+(engine.timeout||900000)+15000)},$inc:{attempts:1}},{sort:{createdAt:1},new:true});
+  const job=await GenerationJob.findOneAndUpdate({status:'queued',cancelRequested:false},{$set:{status:'processing',progress:12,leaseToken,leaseUntil:new Date(+now+(engine.timeout||900000)+15000)},$inc:{attempts:1}},{sort:{createdAt:1},returnDocument:'after'});
   if(!job)return false;
   const controller=new AbortController();
   const abort=()=>controller.abort();
@@ -148,15 +148,15 @@ export async function reviewGeneration({id,action,actor,media}) {
   });
 }
 export async function cancelGeneration(id) {
-  const queued=await GenerationJob.findOneAndUpdate({_id:id,status:'queued'},{$set:{status:'cancelled',cancelRequested:true}},{new:true});
+  const queued=await GenerationJob.findOneAndUpdate({_id:id,status:'queued'},{$set:{status:'cancelled',cancelRequested:true}},{returnDocument:'after'});
   if(queued)return queued;
-  const running=await GenerationJob.findOneAndUpdate({_id:id,status:'processing'},{$set:{cancelRequested:true}},{new:true});
+  const running=await GenerationJob.findOneAndUpdate({_id:id,status:'processing'},{$set:{cancelRequested:true}},{returnDocument:'after'});
   requireThat(running,409,'This generation job cannot be cancelled.');
   return running;
 }
 export async function retryGeneration(id,engine) {
   requireThat(engine,409,'No local image-to-3D engine is configured.');
-  const row=await GenerationJob.findOneAndUpdate({_id:id,status:{$in:['failed','cancelled']}},{$set:{status:'queued',progress:0,cancelRequested:false,error:''}},{new:true});
+  const row=await GenerationJob.findOneAndUpdate({_id:id,status:{$in:['failed','cancelled']}},{$set:{status:'queued',progress:0,cancelRequested:false,error:''}},{returnDocument:'after'});
   requireThat(row,409,'Only a failed or cancelled job can be retried.');
   return row;
 }

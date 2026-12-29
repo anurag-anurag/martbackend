@@ -27,17 +27,17 @@ try {
   } else {
     const actor = await User.findOneAndUpdate({email:'seed-actor@example.invalid'},{
       $setOnInsert:{ name:'Demo seed history',role:'Admin',active:false,passwordHash:await hashPassword(randomBytes(36).toString('hex')) },
-    },{upsert:true,new:true});
+    },{upsert:true,returnDocument:'after'});
     const suppliers = await Promise.all([
       ['Demo · North Bazaar Supply','Meera Patel'],['Demo · Kitchen and Home Trade','Nikhil Rao'],['Demo · Green Lane Distributors','Asha Verma'],['Demo · Heritage Accessories','Anita Shah'],
-    ].map(([name,contact],index) => Supplier.findOneAndUpdate({name},{$setOnInsert:{name,contact,email:'demo'+index+'@example.invalid'}},{upsert:true,new:true})));
+    ].map(([name,contact],index) => Supplier.findOneAndUpdate({name},{$setOnInsert:{name,contact,email:'demo'+index+'@example.invalid'}},{upsert:true,returnDocument:'after'})));
     const products = [];
     for (const [categoryIndex,[name,nameHi,icon,children,items]] of demoCategories.entries()) {
       const slug = slugOf(name);
-      const category = await Category.findOneAndUpdate({slug},{$setOnInsert:{name,nameHi,icon,sort:categoryIndex,description:name+' at SmartMart.'}},{upsert:true,new:true});
+      const category = await Category.findOneAndUpdate({slug},{$setOnInsert:{name,nameHi,icon,sort:categoryIndex,description:name+' at SmartMart.'}},{upsert:true,returnDocument:'after'});
       const subcategories = await Promise.all(children.map(([name,nameHi],i) => Category.findOneAndUpdate({slug:slug+'-'+slugOf(name)},{
         $setOnInsert:{name,nameHi,icon,parent:category.id,sort:i,description:name+' in '+category.name+'.'},
-      },{upsert:true,new:true})));
+      },{upsert:true,returnDocument:'after'})));
       for (const [i,[name,nameHi,value,child,unit = /\b\d+\s*(kg|g)\b/.test(name) ? 'packet' : 'piece']] of items.entries()) {
         const sku = 'DEMO-' + String(products.length + 1).padStart(3,'0');
         const barcode = String(299100100000 + products.length);
@@ -51,7 +51,7 @@ try {
           unit,purchasePrice:Math.round(price*.67),price,mrp:Math.round(price*1.12),discount:(i+categoryIndex)%5 === 0 ? 1000 : 0,tax:500,
           quantity:0,threshold:5000,supplier:supplier.id,featured:i === 0 || (categoryIndex < 3 && i === 2),demo:true,
           ...(icon === 'jewellery' && i === 0 && {variants:[{key:'rose-gold',name:'Rose gold',barcode:barcode+'5',price:price+1500}]}),
-        }},{upsert:true,new:true});
+        }},{upsert:true,returnDocument:'after'});
         if (row.variants.length && !row.scanCodes.includes(row.variants[0].barcode)) {
           row.scanCodes.push(row.variants[0].barcode);
           await row.save();
@@ -81,7 +81,7 @@ try {
     }
     const customer = await Customer.findOneAndUpdate({email:'demo-shopper@example.invalid'},{
       $setOnInsert:{name:'Demo Shopper',email:'demo-shopper@example.invalid'},
-    },{upsert:true,new:true});
+    },{upsert:true,returnDocument:'after'});
     const settings = await StoreSettings.findOne({key:'store'});
     for (let i = 0; i < 24; i++) {
       const key = 'd1e00200-7eed-4100-8000-' + String(i).padStart(12,'0');

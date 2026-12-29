@@ -195,7 +195,7 @@ export function creativeRoutes(media) {
     const data = await checkedDraft(req.validatedBody);
     const unset = Object.fromEntries(['product', 'category', 'canvaUrl', 'image', 'mobileImage', 'photo'].filter(key => !(key in data)).map(key => [key, 1]));
     const row = await CreativeDesign.findOneAndUpdate({ _id: req.params.id, placement: 'draft' },
-      { $set: data, $unset: unset }, { new: true, runValidators: true });
+      { $set: data, $unset: unset }, { returnDocument: 'after', runValidators: true });
     requireThat(row, 409, 'Only drafts can be edited. Duplicate or unpublish the design first.');
     res.json(row);
   });
@@ -219,7 +219,7 @@ export function creativeRoutes(media) {
     const result = await transaction(async session => {
       const row = await CreativeDesign.findByIdAndUpdate(req.params.id,
         { $set: { placement: 'draft' }, $unset: { startsAt: 1, endsAt: 1, approvedAt: 1 } },
-        { new: true, session });
+        { returnDocument: 'after', session });
       requireThat(row, 404, 'Design not found.');
       await audit(req.user.id, 'unpublish', 'creative', row.id, {}, session);
       return row;

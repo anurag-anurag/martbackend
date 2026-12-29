@@ -153,7 +153,7 @@ export async function createShoppingRequest({items,contact},user,zone,shoppingCo
   const access=randomBytes(32).toString('base64url');
   const row=await transaction(async session=>{
     // Serialize issuance with an Owner mode change on the same settings document.
-    const store=await StoreSettings.findOneAndUpdate({key:'store','customerExperience.mode':'shopping'},{$inc:{requestRevision:1}},{new:true,session});
+    const store=await StoreSettings.findOneAndUpdate({key:'store','customerExperience.mode':'shopping'},{$inc:{requestRevision:1}},{returnDocument:'after',session});
     requireThat(store,403,'Shopping requests are disabled in Showroom Mode.');
     const policy=experienceOf(store);
     allowShopping(policy,user);
@@ -176,7 +176,7 @@ export async function appendCustomerRequestItems(req,code,items,zone) {
   const scope=await ownedRequestScope(req);
   requireThat(scope.length,404,'Shopping request not found.');
   const row=await transaction(async session=>{
-    const store=await StoreSettings.findOneAndUpdate({key:'store','customerExperience.mode':'shopping'},{$inc:{requestRevision:1}},{new:true,session});
+    const store=await StoreSettings.findOneAndUpdate({key:'store','customerExperience.mode':'shopping'},{$inc:{requestRevision:1}},{returnDocument:'after',session});
     requireThat(store,403,'Shopping requests are disabled in Showroom Mode.');
     const policy=experienceOf(store);
     allowShopping(policy,req.user);

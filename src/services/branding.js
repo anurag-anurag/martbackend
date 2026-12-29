@@ -21,7 +21,7 @@ export const readBranding=async()=>brandingOf(await StoreSettings.findOne({key:'
 export async function saveBranding(actor,settings) {
   return transaction(async session=>{
     const {storeName,storeLogo,phone,address,...branding}=settings;
-    const row=await StoreSettings.findOneAndUpdate({key:'store'},{$set:{name:storeDisplayName(storeName),logo:storeLogo,phone,address,branding}},{session,new:true}).lean();
+    const row=await StoreSettings.findOneAndUpdate({key:'store'},{$set:{name:storeDisplayName(storeName),logo:storeLogo,phone,address,branding}},{session,returnDocument:'after'}).lean();
     await audit(actor,'update','store-branding','store',{},session);
     return brandingOf(row);
   });

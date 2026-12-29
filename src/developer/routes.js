@@ -111,7 +111,7 @@ export function developerRoutes(config) {
     if (!data.success || (id && !idPattern.test(id))) return bad(res);
     if (Object.values(data.data).some(containsSensitive)) return res.status(422).json({ message: 'Remove credentials from this note.' });
     if (!id && await DeveloperNote.countDocuments() >= 100) return res.status(409).json({ message: 'The note limit has been reached.' });
-    const saved = id ? await DeveloperNote.findByIdAndUpdate(id, data.data, { new: true }).select('title content updatedAt').lean() : await DeveloperNote.create(data.data);
+    const saved = id ? await DeveloperNote.findByIdAndUpdate(id, data.data, { returnDocument: 'after' }).select('title content updatedAt').lean() : await DeveloperNote.create(data.data);
     if (!saved) return missing(res);
     recordEvent('security', 'developer-note-saved', 'info');
     res.json({ _id: saved._id, title: saved.title, content: saved.content, updatedAt: saved.updatedAt });

@@ -20,17 +20,18 @@
     "express-rate-limit": "^8.1.0",
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.19.0",
+    "mongoose": "^9.14.1",
     "multer": "^2.0.2",
     "pdfkit": "^0.17.2",
     "qrcode": "^1.5.4",
     "sharp": "^0.35.6",
+    "smartmart-360": "file:..",
     "socket.io": "^4.8.0",
     "zod": "^4.1.0"
   },
   "devDependencies": {
     "jsqr": "^1.4.0",
-    "mongodb-memory-server": "^10.2.0",
+    "mongodb-memory-server": "^12.1.0",
     "supertest": "^7.1.0"
   }
 }

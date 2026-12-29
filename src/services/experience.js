@@ -23,7 +23,7 @@ export async function updateShoppingControls(actor,{shoppingEnabled,...controls}
   const mode=shoppingEnabled===undefined?undefined:shoppingEnabled?'shopping':'showroom';
   return transaction(async session=>{
     const fields=Object.fromEntries(Object.entries({...controls,...(mode&&{mode})}).map(([key,value])=>['customerExperience.'+key,value]));
-    const row=await StoreSettings.findOneAndUpdate({key:'store'},{$set:fields},{session,new:true}).lean();
+    const row=await StoreSettings.findOneAndUpdate({key:'store'},{$set:fields},{session,returnDocument:'after'}).lean();
     await audit(actor,'update','customer-shopping-controls','store',{mode,changed:Object.keys(controls)},session);
     return shoppingControls(experienceOf(row));
   });

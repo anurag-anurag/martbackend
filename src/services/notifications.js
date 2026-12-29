@@ -14,7 +14,7 @@ export function broadcastNotice(io, notice) {
 export async function notify(io, data) {
   try {
     const row = await Notification.findOneAndUpdate({ key: data.key }, { $setOnInsert: data }, {
-      upsert: true, new: true, includeResultMetadata: true,
+      upsert: true, returnDocument: 'after', includeResultMetadata: true,
     });
     if (!row.lastErrorObject.updatedExisting) broadcastNotice(io, row.value);
   } catch (error) {

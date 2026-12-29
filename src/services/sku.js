@@ -32,7 +32,7 @@ async function maxExistingSgsSequence(session) {
 
 export async function ensureSkuCounter(session) {
   const maxExisting = await maxExistingSgsSequence(session);
-  const options = { upsert: true, new: true, ...(session && { session }) };
+  const options = { upsert: true, returnDocument: 'after', ...(session && { session }) };
   try {
     return await Counter.findOneAndUpdate(
       { key: SKU_COUNTER_KEY },
@@ -44,7 +44,7 @@ export async function ensureSkuCounter(session) {
       return Counter.findOneAndUpdate(
         { key: SKU_COUNTER_KEY },
         { $max: { seq: maxExisting } },
-        { new: true, ...(session && { session }) },
+        { returnDocument: 'after', ...(session && { session }) },
       ).lean();
     }
     throw error;
@@ -54,7 +54,7 @@ export async function ensureSkuCounter(session) {
 export async function syncSkuCounterFor(sku, session) {
   const sequence = parseSgsSequence(sku);
   if (!sequence) return null;
-  const options = { upsert: true, new: true, ...(session && { session }) };
+  const options = { upsert: true, returnDocument: 'after', ...(session && { session }) };
   try {
     return await Counter.findOneAndUpdate(
       { key: SKU_COUNTER_KEY },
@@ -66,7 +66,7 @@ export async function syncSkuCounterFor(sku, session) {
       return Counter.findOneAndUpdate(
         { key: SKU_COUNTER_KEY },
         { $max: { seq: sequence } },
-        { new: true, ...(session && { session }) },
+        { returnDocument: 'after', ...(session && { session }) },
       ).lean();
     }
     throw error;
@@ -126,7 +126,7 @@ export async function allocateNextSku(session) {
     const counter = await Counter.findOneAndUpdate(
       { key: SKU_COUNTER_KEY },
       { $inc: { seq: 1 } },
-      { new: true, upsert: true, ...(session && { session }) },
+      { returnDocument: 'after', upsert: true, ...(session && { session }) },
     ).lean();
     const candidate = formatSku(counter.seq);
     const existsQuery = Product.exists({ sku: candidate });

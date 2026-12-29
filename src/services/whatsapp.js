@@ -98,7 +98,7 @@ export async function queueInvoice(sale,config,{actor,test=false,consent=false,n
   const result=await Sale.findOneAndUpdate(filter,{$set:{
     buyer:{name:(!prior?.consentAt&&name)||sale.buyer?.name||'Walk-in Customer',mobile:recipient},
     whatsapp:{status:'pending',consentAt:prior?.consentAt||new Date(),consentBy:prior?.consentBy||actor,nextAt:new Date(),attempts:0},
-  }},{new:true}).lean();
+  }},{returnDocument:'after'}).lean();
   requireThat(result,409,'This invoice already has a delivery in progress or its status changed. Refresh before resending.');
   return deliveryView(result,{mode:'cloud',configured:true});
 }
@@ -118,14 +118,14 @@ export async function processInvoiceDelivery(config,io,call=metaClient(config),n
   const settings=await currentSettings();
   if(settings.mode!=='cloud')return false;
   const abandoned=await Sale.findOneAndUpdate({'whatsapp.status':'sending','whatsapp.leaseUntil':{$lte:now},$or:[{'whatsapp.phase':'dispatch'},{'whatsapp.attempts':{$gte:4}}]},
-    {$set:setValues({status:'failed',failure:'Meta acceptance is unknown. Check delivery before resending.'})},{new:true}).lean();
+    {$set:setValues({status:'failed',failure:'Meta acceptance is unknown. Check delivery before resending.'})},{returnDocument:'after'}).lean();
   if(abandoned){announce(io);await deliveryNotice(io,abandoned,'failed');}
   const leaseUntil=new Date(+now+120000);
   const sale=await Sale.findOneAndUpdate({'whatsapp.consentAt':{$exists:true},'whatsapp.attempts':{$lt:4},$or:[
     {'whatsapp.status':'pending','whatsapp.nextAt':{$lte:now}},
     {'whatsapp.status':'sending','whatsapp.phase':'prepare','whatsapp.leaseUntil':{$lte:now}},
   ]},{$set:setValues({status:'sending',phase:'prepare',leaseUntil,attemptId:randomUUID(),lastAttemptAt:now,failure:''}),
-    $inc:{'whatsapp.attempts':1}},{sort:{'whatsapp.nextAt':1},new:true}).lean();
+    $inc:{'whatsapp.attempts':1}},{sort:{'whatsapp.nextAt':1},returnDocument:'after'}).lean();
   if(!sale)return Boolean(abandoned);
   try{
     const template=templateFor(settings,sale.invoice.locale);
@@ -178,6 +178,6 @@ export async function applyDeliveryEvent(io,event) {
     candidate.push({'whatsapp.attemptId':event.biz_opaque_callback_data,'whatsapp.messageId':null,'whatsapp.phase':'dispatch'});
   }
   const failure=event.status==='failed'?'Meta reported delivery failure'+(Number(event.errors?.[0]?.code)>0?' (code '+Number(event.errors[0].code)+').':'.'):'';
-  const row=await Sale.findOneAndUpdate({$or:candidate,'whatsapp.status':{$in:allowed}},{$set:setValues({status:event.status,messageId:event.id,failure})},{new:true}).lean();
+  const row=await Sale.findOneAndUpdate({$or:candidate,'whatsapp.status':{$in:allowed}},{$set:setValues({status:event.status,messageId:event.id,failure})},{returnDocument:'after'}).lean();
   if(row){announce(io);if(['delivered','failed'].includes(event.status)||(event.status==='read'&&!await notifiedDelivered(row)))await deliveryNotice(io,row,event.status);}
 }
